@@ -89,15 +89,26 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
     const double chord_glide = glide_coef(0.4, sr);  // swell over ~0.4 s: never clicks
     double chord_target[kMaxCores], chord_inc[kMaxCores];
     PanGains chord_pan[kMaxCores];
+    // Up to 64 sines per sample is too many std::sin calls, so each note is a rotating unit vector
+    // (cos, sin): one sin/cos pair per note per block, then a 2x2 rotation per sample. The phase is
+    // still kept as a number and re-read every block, so rounding never builds up over time.
+    double osc_c[kMaxCores], osc_s[kMaxCores], rot_c[kMaxCores], rot_s[kMaxCores];
+    std::uint32_t osc_steps[kMaxCores];
     for (int k = 0; k < s.chord_n; ++k) {
         const double load = k < ncores ? std::clamp(static_cast<double>(s.last.cores[k]), 0.0, 1.0) : 0.0;
         chord_target[k] = chord_gain * load * load;
         chord_inc[k] = chord_hz(drone_base * 4, k) / sr;
         chord_pan[k] = pan_gains(ncores > 1 ? 0.5 + width * (k / (ncores - 1.0) - 0.5) : 0.5);
+        osc_c[k] = std::cos(kTwoPi * s.chord_phase[k]);
+        osc_s[k] = std::sin(kTwoPi * s.chord_phase[k]);
+        rot_c[k] = std::cos(kTwoPi * chord_inc[k]);
+        rot_s[k] = std::sin(kTwoPi * chord_inc[k]);
+        osc_steps[k] = 0;
     }
     for (std::uint32_t i = 0; i < frames; ++i) {
         s.hz += (target_hz - s.hz) * tone_glide;
         s.drone += (target_drone - s.drone) * drone_glide;
+        if (s.drone < 1e-5 && target_drone < 1e-5) s.drone = 0;  // inaudible; stops a subnormal tail
 
         double v = tone_vol * std::sin(kTwoPi * s.phase);  // centre bus: tone, drone, kick
         double hat_out = 0, tick_out = 0;                  // panned voices
@@ -176,12 +187,17 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
         double chord_l = 0, chord_r = 0;
         for (int k = 0; k < s.chord_n; ++k) {
             s.chord_amp[k] += (chord_target[k] - s.chord_amp[k]) * chord_glide;
-            if (s.chord_amp[k] < 1e-5) continue;
-            const double c = s.chord_amp[k] * std::sin(kTwoPi * s.chord_phase[k]);
+            if (s.chord_amp[k] < 1e-5) {
+                if (chord_target[k] < 1e-5) s.chord_amp[k] = 0;  // silent either way; stops a subnormal tail
+                continue;
+            }
+            const double c = s.chord_amp[k] * osc_s[k];
             chord_l += c * chord_pan[k].l;
             chord_r += c * chord_pan[k].r;
-            s.chord_phase[k] += chord_inc[k];
-            s.chord_phase[k] -= std::floor(s.chord_phase[k]);
+            const double oc = osc_c[k];
+            osc_c[k] = oc * rot_c[k] - osc_s[k] * rot_s[k];
+            osc_s[k] = osc_s[k] * rot_c[k] + oc * rot_s[k];
+            ++osc_steps[k];
         }
 
         // Soft clip each side: stacked voices never hard-clip.
@@ -196,5 +212,9 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
             *buf++ = r;
             for (std::uint32_t c = 2; c < channels; ++c) *buf++ = mono;  // surround layouts: rest get the mix
         }
+    }
+    for (int k = 0; k < s.chord_n; ++k) {
+        s.chord_phase[k] += osc_steps[k] * chord_inc[k];
+        s.chord_phase[k] -= std::floor(s.chord_phase[k]);
     }
 }

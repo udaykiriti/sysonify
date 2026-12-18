@@ -76,7 +76,8 @@ install(FILES packaging/io.github.udaykiriti.sysonify.metainfo.xml DESTINATION $
 
 enable_testing()
 foreach(t cpu_test ring_test psi_test mapping_test proctree_test events_test recording_test settings_test scope_test
-          status_test capture_test concurrency_test parsers_fuzz_test)
+          status_test capture_test concurrency_test parsers_fuzz_test render_bench
+          oscillator_test)
   add_executable(${t} tests/${t}.cpp)
   target_include_directories(${t} PRIVATE src)
   sysonify_checks(${t})

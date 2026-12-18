@@ -117,3 +117,11 @@ interfaces would double-count). Interfaces appearing, disappearing or resetting 
 "rain" voice: band-passed noise drops at random pitch and pan, density by the drum law above a threshold
 (default 32 KB/s). Monitor tab graph. Recordings gain a last `net` column; 8-column files still load.
 Work done by a parallel agent; reviewed and merged here.
+
+## 25. Audio engine benchmark and a 4x faster worst case
+New `render_bench` (idle, faded, typical, worst: 64 cores at 100% with every voice at full rate) asserts the
+worst case stays above 20x realtime in optimized builds. Core chord notes are now rotating (cos, sin) oscillators
+with the phase re-read each block, so they never drift; matching the old `std::sin` output within 3e-8 over 60 s
+(`oscillator_test`). Glides toward silence are flushed to 0, fixing a ~5x slowdown from subnormal numbers that
+set in minutes after a busy machine went idle. Worst case: ~15x -> ~67-92x realtime on this laptop.
+Work done by a parallel agent; reviewed and merged here.
