@@ -11,19 +11,29 @@ int main() {
     // Round-trip.
     std::stringstream csv;
     csv << kCsvHeader << '\n';
-    const Metrics a{0.5f, 0.1f, 0.2f, 0.05f, 4000, 3000, 250, 123456};
+    const Metrics a{0.5f, 0.1f, 0.2f, 0.05f, 4000, 3000, 250, 123456, 72.5f};
     write_row(csv, 0.0, a);
-    write_row(csv, 0.1, {});
+    write_row(csv, 0.1, {});  // no temperature sensor: empty last cell
     std::string err;
     auto rec = parse_recording(csv, err);
     assert(rec && rec->size() == 2);
     assert((*rec)[0].cpu == 0.5f && (*rec)[0].ctxt == 4000 && (*rec)[0].sectors == 250 && (*rec)[0].net == 123456 &&
            (*rec)[1].cpu == 0);
+    assert((*rec)[0].temp == 72.5f && std::isnan((*rec)[1].temp));
+    assert(csv.str().find("123456,72.5\n") != std::string::npos && csv.str().find(",0,\n") != std::string::npos);
+
+    // 9-column recordings (no temp column) load with no temperature.
+    std::stringstream nine("t,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors,net\n0,0.5,0.1,0,0,4000,3000,250,99\n");
+    rec = parse_recording(nine, err);
+    assert(rec && rec->size() == 1 && (*rec)[0].net == 99 && std::isnan((*rec)[0].temp));
+    std::stringstream cold("0,0,0,0,0,0,0,0,0,-12.5\n");  // below freezing is a real reading
+    rec = parse_recording(cold, err);
+    assert(rec && (*rec)[0].temp == -12.5f);
 
     // Old 8-column recordings (no net column) still load, with net = 0.
     std::stringstream old("t,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors\n0,0.5,0.1,0,0,4000,3000,250\n");
     rec = parse_recording(old, err);
-    assert(rec && rec->size() == 1 && (*rec)[0].sectors == 250 && (*rec)[0].net == 0);
+    assert(rec && rec->size() == 1 && (*rec)[0].sectors == 250 && (*rec)[0].net == 0 && std::isnan((*rec)[0].temp));
 
     // Bad input is rejected with a line number, never half-loaded.
     auto bad = [&](const char* text) {
@@ -34,7 +44,11 @@ int main() {
     };
     assert(bad(""));
     assert(bad("t,cpu\n0,0.5\n"));                       // too few columns
-    assert(bad("0,1,1,1,1,1,1,1,1,1\n"));                // too many
+    assert(bad("0,1,1,1,1,1,1,1,1,1,1\n"));              // too many
+    assert(bad("0,0,0,0,0,0,0,0,0,inf\n"));              // non-finite temp
+    assert(bad("0,0,0,0,0,0,0,0,0,2000\n"));             // temp out of range
+    assert(bad("0,0,0,0,0,0,0,0,0,-300\n"));             // below absolute zero
+    assert(bad("0,0,0,0,0,0,0,0,0,hot\n"));              // not a number
     assert(bad("0,0,0,0,0,0,0,0,-5\n"));                 // negative net
     assert(bad("0,0,0,0,0,0,0,0,1e39\n"));               // net doesn't fit a float
     assert(bad("0,0,0,0,0,0,0,0,inf\n"));                // non-finite net

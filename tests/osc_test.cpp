@@ -96,13 +96,22 @@ int main() {
     assert(recv_one(rx) == enc("/sysonify/cores", {std::int32_t{2}, 50.f, 100.f}));
     osc_send_metrics(tx, m, true, st);  // following adds tree/cpu and tree/mem
     assert(st.sent == 7 + 9);
+    for (unsigned i = 0; i < 9; ++i) recv_one(rx);
+    // A temperature sensor adds /sysonify/temp in degrees C, right after net.
+    m.temp = 64.5f;
+    osc_send_metrics(tx, m, false, st);
+    assert(st.sent == 7 + 9 + 8);
+    for (int i = 0; i < 6; ++i) recv_one(rx);  // cpu .. net
+    assert(recv_one(rx) == enc("/sysonify/temp", {64.5f}));
+    recv_one(rx);  // cores
+    m.temp = NAN;
     // 64 cores fit the sender's 512-byte buffer (a message that didn't would count as an error).
     std::vector<OscArg> cores(kMaxCores + 1, 1.f);
     cores[0] = std::int32_t{kMaxCores};
     assert(enc("/sysonify/cores", cores).size() == 344);
     m.ncores = kMaxCores;
     osc_send_metrics(tx, m, false, st);
-    assert(st.sent == 7 + 9 + 7 && st.errors == 0);
+    assert(st.sent == 7 + 9 + 8 + 7 && st.errors == 0);
     close(rx);
 
     // Nothing listening: errors are counted, never thrown or printed.

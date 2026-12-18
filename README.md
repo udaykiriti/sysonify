@@ -49,6 +49,8 @@ the spectrogram shows the tone rising with CPU and a kick drum on each burst of 
 | **Kick** (centre) | Disk I/O | `/proc/diskstats` |
 | **Core chord** | Load of each CPU core | `/proc/stat` `cpuN` |
 | **Rain** (scattered) | Network traffic, rx+tx | `/proc/net/dev` |
+| **Warmth**: louder and brighter | CPU temperature, 40 to 95 °C | `/sys/class/hwmon` |
+| **Alarm chime** every 2 s | CPU at or above 85 °C (adjustable) | `/sys/class/hwmon` |
 
 Each sound can be driven by any of the machine-wide metrics or by the **followed process tree**: its share
 of the CPU or its RAM. The drums are silent below a threshold you set, then add 4 hits/s each time the rate
@@ -129,7 +131,7 @@ sudo apt-get install cmake ninja-build pkg-config g++ \
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build -j4
-ctest --test-dir build          # 13 test programs
+ctest --test-dir build          # 17 test programs
 ./build/sysonify
 ```
 
@@ -205,14 +207,14 @@ Convert a screenshot with `magick shot.ppm shot.png`.
 Recordings go to `~/sysonify-recordings/session-YYYYmmdd-HHMMSS.csv`, one row per 100 ms:
 
 ```csv
-t,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors,net
-0,0.025,0,0,0,9337,602,0,5120
-0.1,0.361,0,0.329,0.099,8447,2625,0,7680
+t,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors,net,temp
+0,0.025,0,0,0,9337,602,0,5120,61.5
+0.1,0.361,0,0.329,0.099,8447,2625,0,7680,61.8
 ```
 
 `cpu`, `mem`, `tree_cpu` and `tree_mem` are fractions from 0 to 1. `ctxt` and `faults` are per second.
-`sectors` is 512-byte disk sectors per second, `net` is network bytes per second. Older recordings
-without the `net` column still load. **Export WAV** renders a recording with your current
+`sectors` is 512-byte disk sectors per second, `net` is network bytes per second, `temp` is the CPU
+temperature in °C (empty without a sensor). Older recordings without the `net` or `temp` column still load. **Export WAV** renders a recording with your current
 settings, at 48 kHz stereo, next to the CSV.
 </details>
 
@@ -237,6 +239,7 @@ messages:
 | `/sysonify/cpu`, `/sysonify/mem` | float percent, 0 to 100 |
 | `/sysonify/ctxt`, `/sysonify/faults` | float, per second |
 | `/sysonify/disk`, `/sysonify/net` | float KB/s (network: received + sent) |
+| `/sysonify/temp` | float °C, only if the machine has a CPU temperature sensor |
 | `/sysonify/tree/cpu`, `/sysonify/tree/mem` | float percent, only while following a process tree |
 | `/sysonify/cores` | int core count, then a float percent per core |
 

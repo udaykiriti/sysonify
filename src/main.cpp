@@ -23,6 +23,7 @@
 
 #include "cpu.hpp"
 #include "events.hpp"
+#include "hwmon.hpp"
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
@@ -134,7 +135,7 @@ bool parse_options(int argc, char** argv, Options& o) {
 constexpr ImU32 kColCpu = IM_COL32(255, 140, 60, 255), kColMem = IM_COL32(190, 110, 255, 255),
                 kColCtxt = IM_COL32(90, 200, 255, 255), kColFaults = IM_COL32(255, 215, 80, 255),
                 kColDisk = IM_COL32(255, 90, 90, 255), kColTree = IM_COL32(110, 230, 150, 255),
-                kColNet = IM_COL32(120, 160, 255, 255);
+                kColNet = IM_COL32(120, 160, 255, 255), kColTemp = IM_COL32(255, 120, 160, 255);
 
 // Fixed-length history for the plots; ImGui reads it as a circular buffer via values_offset.
 struct History {
@@ -145,9 +146,9 @@ struct History {
         v[next] = x;
         next = (next + 1) % kLen;
     }
-    void plot(const char* label, const char* overlay, ImU32 color) const {
+    void plot(const char* label, const char* overlay, ImU32 color, float lo = 0.f, float hi = 1.f) const {
         ImGui::PushStyleColor(ImGuiCol_PlotLines, color);
-        ImGui::PlotLines(label, v.data(), kLen, next, overlay, 0.f, 1.f, ImVec2(-1, 60));
+        ImGui::PlotLines(label, v.data(), kLen, next, overlay, lo, hi, ImVec2(-1, 60));
         ImGui::PopStyleColor();
     }
     // For rates with no natural maximum: scale to the largest value currently on screen.
@@ -185,7 +186,7 @@ void drum_ui(const char* title, const char* id, std::atomic<float>& vol, std::at
 
 // Written by the sampler thread, read by the GUI thread.
 struct Shared {
-    std::atomic<float> cpu{0}, mem{0}, tree_cpu{0}, tree_mem{0}, ctxt{0}, faults{0}, sectors{0}, net{0};
+    std::atomic<float> cpu{0}, mem{0}, tree_cpu{0}, tree_mem{0}, ctxt{0}, faults{0}, sectors{0}, net{0}, temp{NAN};
     std::atomic<int> tree_procs{0}, ncores{0};
     std::array<std::atomic<float>, kMaxCores> cores{};
     std::atomic<bool> psi_ok{true};
@@ -250,7 +251,8 @@ struct CoreHeat {
 struct Ui {
     Metrics m;
     CoreHeat core_heat;
-    History cpu_h, mem_h, tree_cpu_h, tree_mem_h, ctxt_h, faults_h, disk_h, net_h;
+    History cpu_h, mem_h, tree_cpu_h, tree_mem_h, ctxt_h, faults_h, disk_h, net_h, temp_h;
+    bool alarm = false;  // same hysteresis as the synth's alarm
     Vis vis;
     bool fast = false;  // the visualizer tab is open: redraw at ~30 fps instead of 10
     int select_tab = -1;  // tab to force on the next frame (from --tab), -1 = none
@@ -371,7 +373,8 @@ void session_ui(const Params& p, Shared& sh, Ui& ui) {
     }
     ImGui::Text("Sent %u messages, %u errors", sh.osc_sent.load(), sh.osc_errors.load());
     if (!err.empty()) ImGui::TextWrapped("Last error: %s", err.c_str());
-    ImGui::TextDisabled("/sysonify/cpu mem tree/cpu tree/mem (%%), ctxt faults (/s), disk net (KB/s), cores (i n, f %% each)");
+    ImGui::TextDisabled("/sysonify/cpu mem tree/cpu tree/mem (%%), ctxt faults (/s), disk net (KB/s), temp (C), "
+                        "cores (i n, f %% each)");
 }
 
 // Colormap for the spectrogram: black -> purple -> orange -> pale yellow as t goes 0..1.
@@ -386,7 +389,7 @@ ImU32 heat(float t) {
     return ImGui::ColorConvertFloat4ToU32(ImVec4(c[0], c[1], c[2], 1.f));
 }
 
-void monitor_tab(Shared& sh, Ui& ui) {
+void monitor_tab(const Params& p, Shared& sh, Ui& ui) {
     const Metrics& m = ui.m;
     char overlay[96];
     ImGui::SeparatorText("Machine");
@@ -426,6 +429,17 @@ void monitor_tab(Shared& sh, Ui& ui) {
     ui.disk_h.plot_auto("##disk", overlay, kColDisk);
     std::snprintf(overlay, sizeof overlay, "Network %.0f KB/s", m.net / 1024.0);
     ui.net_h.plot_auto("##net", overlay, kColNet);
+    if (std::isnan(m.temp)) {
+        ImGui::TextDisabled("CPU temperature: no sensor found in /sys/class/hwmon");
+    } else {
+        constexpr float kLo = 20.f, kHi = 110.f;  // degrees C shown
+        std::snprintf(overlay, sizeof overlay, "CPU temperature %.0f \xc2\xb0""C%s", m.temp, ui.alarm ? "  ALARM" : "");
+        ui.temp_h.plot("##temp", overlay, kColTemp, kLo, kHi);
+        // The alarm threshold: a dim red line across the plot area.
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax(), pad = ImGui::GetStyle().FramePadding;
+        const float y = b.y - pad.y - (std::clamp(p.temp_alarm.load(), kLo, kHi) - kLo) / (kHi - kLo) * (b.y - a.y - 2 * pad.y);
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(a.x + pad.x, y), ImVec2(b.x - pad.x, y), IM_COL32(255, 80, 80, 160));
+    }
 
     ImGui::SeparatorText("Follow a process tree");
     if (ImGui::InputTextWithHint("##follow", "process name (e.g. ninja) or PID", ui.follow, sizeof ui.follow)) {
@@ -509,6 +523,15 @@ void sound_tab(Params& p, const Metrics& m, bool audio_running) {
     drum_ui("Rain: network", "##net", p.net_vol, p.net_thresh, m.net / 1024.f, " KB/s", 1.f, 1e6f, 1.f / 1024);
     slider("Stereo width", p.drum_width, 0.f, 1.f);
     ImGui::TextDisabled("Hi-hat to the right, tick to the left, kick in the centre; chord notes and rain spread across.");
+
+    ImGui::SeparatorText("CPU temperature");
+    if (std::isnan(m.temp)) ImGui::TextDisabled("No CPU temperature sensor found: these voices stay silent.");
+    else ImGui::Text("Now: %.0f \xc2\xb0""C -> warmth %.0f%%", m.temp, warmth(m.temp) * 100.0);
+    slider("Warmth volume", p.temp_vol, 0.f, 0.5f);
+    slider("Alarm volume", p.alarm_vol, 0.f, 0.5f);
+    slider("Alarm at", p.temp_alarm, 50.f, 110.f, "%.0f \xc2\xb0""C");
+    ImGui::TextDisabled("Warmth fades in from 40 \xc2\xb0""C and is full at 95 \xc2\xb0""C. Above the alarm "
+                        "temperature a chime sounds every 2 s until it drops 3 \xc2\xb0""C below.");
 
     ImGui::Spacing();
     if (ImGui::Button("Reset sound settings")) reset_settings(p);
@@ -600,7 +623,7 @@ void draw_ui(Params& p, Shared& sh, Ui& ui) {
     auto flags = [&](int tab) { return ui.select_tab == tab ? ImGuiTabItemFlags_SetSelected : 0; };
     if (ImGui::BeginTabBar("tabs")) {
         if (ImGui::BeginTabItem("Monitor", nullptr, flags(0))) {
-            monitor_tab(sh, ui);
+            monitor_tab(p, sh, ui);
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Sound", nullptr, flags(1))) {
@@ -770,6 +793,7 @@ int main(int argc, char** argv) {
         MemPressureSampler psi;
         TreeSampler tree;
         EventSampler events;
+        const TempSampler temp;
         std::ofstream rec;
         std::string rec_path;
         std::size_t rec_rows = 0;
@@ -806,6 +830,7 @@ int main(int argc, char** argv) {
             s.faults = static_cast<float>(ev.faults);
             s.sectors = static_cast<float>(ev.sectors);
             s.net = static_cast<float>(ev.net);
+            s.temp = temp.sample();
 
             // Replay: play recorded samples instead of live ones. Live sampling above keeps running so
             // the counters' deltas stay fresh for when replay ends.
@@ -870,6 +895,7 @@ int main(int argc, char** argv) {
             sh.faults = s.faults;
             sh.sectors = s.sectors;
             sh.net = s.net;
+            sh.temp = s.temp;
             sh.ncores = s.ncores;
             for (int i = 0; i < kMaxCores; ++i) sh.cores[i] = s.cores[i];
             sh.tree_procs = t.procs;
@@ -918,7 +944,7 @@ int main(int argc, char** argv) {
 
         if (const auto seq = sh.seq.load(std::memory_order_acquire); seq != ui.seen) {
             ui.seen = seq;
-            ui.m = {sh.cpu, sh.mem, sh.tree_cpu, sh.tree_mem, sh.ctxt, sh.faults, sh.sectors, sh.net};
+            ui.m = {sh.cpu, sh.mem, sh.tree_cpu, sh.tree_mem, sh.ctxt, sh.faults, sh.sectors, sh.net, sh.temp};
             ui.m.ncores = sh.ncores;
             for (int i = 0; i < kMaxCores; ++i) ui.m.cores[i] = sh.cores[i];
             ui.core_heat.add(ui.m);
@@ -930,6 +956,8 @@ int main(int argc, char** argv) {
             ui.faults_h.add(ui.m.faults);
             ui.disk_h.add(ui.m.sectors / 2.f);
             ui.net_h.add(ui.m.net / 1024.f);
+            ui.temp_h.add(std::isnan(ui.m.temp) ? 0.f : ui.m.temp);  // below the plot's floor: drawn at the bottom
+            ui.alarm = alarm_on(ui.alarm, ui.m.temp, params.temp_alarm);
         }
 
         ImGui_ImplOpenGL3_NewFrame();

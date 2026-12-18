@@ -14,6 +14,9 @@ int main() {
     a.chord_vol = 0.07f;
     a.net_vol = 0.21f;
     a.net_thresh = 5e5f;
+    a.temp_vol = 0.11f;
+    a.alarm_vol = 0.42f;
+    a.temp_alarm = 77.f;
     std::stringstream ss;
     save_settings(a, "ninja", ss);
     Params b;
@@ -21,6 +24,7 @@ int main() {
     load_settings(b, follow, ss);
     assert(b.tone_vol == 0.33f && b.kick_thresh == 1234.f && b.drone_src == kSrcTreeCpu && b.chord_vol == 0.07f && follow == "ninja");
     assert(b.net_vol == 0.21f && b.net_thresh == 5e5f);
+    assert(b.temp_vol == 0.11f && b.alarm_vol == 0.42f && b.temp_alarm == 77.f);
 
     // Hand-edited or corrupt files: clamp to ranges, skip garbage, keep current values.
     Params c;
@@ -36,6 +40,9 @@ int main() {
         "# tone_octaves=1\n"     // comment
         "chord_vol=-3\n"        // clamped to 0
         "net_thresh=1\n"        // clamped to 1 KB/s
+        "temp_alarm=500\n"      // clamped to 110 C
+        "alarm_vol=-1\n"        // clamped to 0
+        "temp_vol=nan\n"        // ignored
         "hat_vol=0.05\r\n");     // CRLF ok
     load_settings(c, f2, bad);
     const Params def;
@@ -45,6 +52,7 @@ int main() {
     assert(c.tone_src == def.tone_src.load() && c.drone_src == def.drone_src.load());
     assert(c.tone_octaves == def.tone_octaves.load());
     assert(c.hat_vol == 0.05f && c.chord_vol == 0.f && c.net_thresh == 1024.f);
+    assert(c.temp_alarm == 110.f && c.alarm_vol == 0.f && c.temp_vol == def.temp_vol.load());
     assert(f2 == "keep");
 
     // Over-long follow value is cut to what the GUI box holds.
@@ -65,7 +73,7 @@ int main() {
 
     // Reset.
     reset_settings(a);
-    assert(a.tone_vol == def.tone_vol.load() && a.drone_src == def.drone_src.load());
+    assert(a.tone_vol == def.tone_vol.load() && a.drone_src == def.drone_src.load() && a.temp_alarm == 85.f);
 
     // File round trip, and a missing file changes nothing.
     const auto dir = std::filesystem::temp_directory_path() / ("sysonify_settings_" + std::to_string(getpid()));

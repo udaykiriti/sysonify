@@ -144,3 +144,12 @@ downloading: checksums match, and the Ubuntu-built AppImage runs on openSUSE. RE
 
 ## 29. Roadmap moves to docs/
 The roadmap is now `docs/ROADMAP.md`, split into Done and Planned; the README links to it.
+
+## 30. CPU temperature: warmth voice and over-temperature alarm
+New `src/hwmon.hpp` finds the CPU sensor in `/sys/class/hwmon` (k10temp, zenpower, coretemp or cpu_thermal;
+acpitz only as a fallback) and reads its hottest input, ignoring broken readings. A warmth tone, in the drone's
+key, grows louder and brighter from 40 to 95 °C. At `temp_alarm` (default 85 °C) a soft two-note chime plays
+every 2 s and stops 3 °C below it. Sound tab sliders, a Monitor graph with the threshold line, a `temp` CSV
+column (older files still load), `/sysonify/temp` over OSC, and the status line. No sensor: the metric is simply
+absent. Test: `hwmon_test` on fake sysfs trees, plus recording, settings, OSC, status and fuzz tests.
+Work done by a parallel agent; reviewed and merged here.

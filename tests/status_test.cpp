@@ -14,7 +14,9 @@ int main() {
     assert(has(s, "CPU  50.0% ->  311 Hz"));
     assert(has(s, "mem stall  2.0%"));
     assert(has(s, "ctxt   4000/s") && has(s, "faults   1500/s") && has(s, "disk    150 KB/s"));
-    assert(!has(s, "followed") && !has(s, "REC") && !has(s, "REPLAY"));
+    assert(!has(s, "followed") && !has(s, "REC") && !has(s, "REPLAY") && !has(s, "temp"));  // no sensor
+    i.m.temp = 67.4f;
+    assert(has(format_status(i), "disk    150 KB/s | temp  67 C"));
 
     i.psi_ok = false;
     i.following = true;

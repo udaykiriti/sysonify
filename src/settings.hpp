@@ -34,6 +34,9 @@ inline constexpr FloatSetting kFloatSettings[] = {
     {"net_thresh", &Params::net_thresh, 1024.f, 1.024e9f},  // bytes/s (the GUI shows KB/s = /1024)
     {"drum_width", &Params::drum_width, 0.f, 1.f},
     {"chord_vol", &Params::chord_vol, 0.f, 0.5f},
+    {"temp_vol", &Params::temp_vol, 0.f, 0.5f},
+    {"alarm_vol", &Params::alarm_vol, 0.f, 0.5f},
+    {"temp_alarm", &Params::temp_alarm, 50.f, 110.f},  // degrees C
 };
 inline constexpr std::pair<const char*, std::atomic<int> Params::*> kSourceSettings[] = {
     {"tone_src", &Params::tone_src},

@@ -2,6 +2,7 @@
 // OSC 1.0 output: a dependency-free message encoder and a non-blocking UDP sender, so SuperCollider,
 // Pure Data, Max or TouchOSC can play sysonify's metrics. Used from the sampler thread only.
 #include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <span>
@@ -104,7 +105,8 @@ struct OscStats {
 };
 
 // One sample as OSC messages, in the units the GUI shows: cpu, mem, tree/cpu, tree/mem and each core in
-// percent (0..100); ctxt and faults per second; disk and net in KB/s. The tree is sent only while following.
+// percent (0..100); ctxt and faults per second; disk and net in KB/s; temp in degrees C, only when there is a
+// sensor. The tree is sent only while following.
 inline void osc_send_metrics(OscSender& out, const Metrics& m, bool following, OscStats& st) {
     std::uint8_t buf[512];  // per message; /sysonify/cores with 64 cores is the largest (344 bytes)
     const auto send = [&](std::string_view addr, std::span<const OscArg> args) {
@@ -126,6 +128,7 @@ inline void osc_send_metrics(OscSender& out, const Metrics& m, bool following, O
     send1("/sysonify/faults", m.faults);
     send1("/sysonify/disk", m.sectors / 2.f);
     send1("/sysonify/net", m.net / 1024.f);  // recordings store net too, so it is sent during replay
+    if (!std::isnan(m.temp)) send1("/sysonify/temp", m.temp);
     if (following) {
         send1("/sysonify/tree/cpu", m.tree_cpu * 100.f);
         send1("/sysonify/tree/mem", m.tree_mem * 100.f);

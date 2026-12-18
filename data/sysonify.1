@@ -15,7 +15,12 @@ sysonify \- hear your machine: system activity as sound
 .B sysonify
 turns system activity into sound and shows it in a window.
 CPU load sets the pitch of a tone, memory pressure (PSI) drives a low drone, and
-context switches, page faults and disk I/O play a hi-hat, a tick and a kick drum.
+context switches, page faults and disk I/O play a hi-hat, a tick and a kick drum,
+and network traffic plays rain.
+CPU temperature, read from \fI/sys/class/hwmon\fR, adds a warm tone that grows louder and
+brighter from 40 to 95\ \(deC; at or above the alarm temperature (Sound tab, default 85\ \(deC)
+a two-note chime sounds every 2 seconds until the temperature falls 3\ \(deC below it.
+Without a sensor these stay silent.
 Any sound can instead follow one process tree, such as a build, by name or PID.
 .PP
 The window has four tabs: \fBMonitor\fR (graphs and a top-processes table),
@@ -53,6 +58,7 @@ datagram per message, each with float arguments:
 \fB/sysonify/cpu\fR, \fB/sysonify/mem\fR (memory stall) in percent 0\-100;
 \fB/sysonify/ctxt\fR and \fB/sysonify/faults\fR per second;
 \fB/sysonify/disk\fR and \fB/sysonify/net\fR (received + sent) in KB/s;
+\fB/sysonify/temp\fR, the hottest CPU sensor in degrees Celsius, only when a sensor exists;
 \fB/sysonify/tree/cpu\fR and \fB/sysonify/tree/mem\fR in percent, only while following a process tree;
 \fB/sysonify/cores\fR \fIi\fR \fIf\fR \fIf\fR ... : the number of cores, then each core's load in percent
 (not sent while replaying a recording).
@@ -61,14 +67,20 @@ Send errors are counted on the Session tab, never printed.
 .TP
 .I $XDG_CONFIG_HOME/sysonify/settings.ini
 Sound settings, the follow target and the OSC target, saved on exit (default \fI~/.config/sysonify/\fR).
+The CPU temperature voices use \fBtemp_vol\fR (warmth volume, 0\-0.5), \fBalarm_vol\fR (chime volume,
+0\-0.5) and \fBtemp_alarm\fR (alarm threshold, 50\-110\ \(deC).
 .TP
 .I ~/sysonify-recordings/session-*.csv
 Recorded sessions; exported WAV files are written next to them.
+Columns: \fBt,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors,net,temp\fR; \fBtemp\fR (degrees
+Celsius) is empty when there was no sensor. Older files without \fBtemp\fR, or without \fBnet\fR and
+\fBtemp\fR, still load.
 .SH EXIT STATUS
 0 on success, 1 if the window could not be opened or a screenshot could not be written,
 2 on a bad command line.
 .SH NOTES
-Linux only: metrics come from \fI/proc\fR and \fI/proc/pressure/memory\fR.
+Linux only: metrics come from \fI/proc\fR and \fI/proc/pressure/memory\fR,
+CPU temperature from \fI/sys/class/hwmon\fR.
 Do not run sysonify as root; it needs no privileges, and audio goes through the user's sound server.
 .SH SEE ALSO
 .BR top (1),
