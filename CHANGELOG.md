@@ -104,3 +104,9 @@ hit counters and the full sampler → render → GUI pipeline; shown to catch a 
 weakened) and `parsers_fuzz_test` (six parsers, thousands of mutated inputs). Bugs they found and fixed: a signed
 overflow adding huge cutime+cstime, and CSV values above FLT_MAX turning into inf. Merged main passes all 13 tests
 plain, under ASan+UBSan and under TSan. Work done by a parallel agent; reviewed and merged here.
+
+## 23. Fuzz the per-core parser, run the core chord under TSan
+`parsers_fuzz_test` now covers `parse_cpu_stat` and `busy_fraction` (real /proc/stat, old formats, core-number
+gaps and out-of-range names, 64-bit-max counters, 64 KB lines). The concurrency pipeline test sends changing
+per-core loads and changes the chord settings while rendering, so the chord runs under TSan. No new bugs.
+Work done by a parallel agent; reviewed and merged here.

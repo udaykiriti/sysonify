@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "cpu.hpp"
 #include "events.hpp"
 #include "proctree.hpp"
 #include "psi.hpp"
@@ -75,6 +76,28 @@ int main() {
           "1 (a) S 1 1 1 0 -1 0 0 0 0 0 18446744073709551615 18446744073709551615 0 0 0 0 1 0 1 1 1", long_line},
          2000, [](const std::string& s) {
              if (const auto p = parse_proc_stat(s)) assert(p->comm.size() < s.size());
+         });
+
+    // /proc/stat: per-core lines, the old 4-column format, offline-core gaps, out-of-range core numbers.
+    const CpuStat base = [] {
+        std::istringstream in("cpu 100 0 100 800 0 0 0 0\ncpu0 50 0 50 400\ncpu1 50 0 50 400\n");
+        return parse_cpu_stat(in);
+    }();
+    fuzz({"cpu  4705 356 584 3699176 23 23 0 0 0 0\ncpu0 1393 280 278 924381 13 1 0 0 0 0\n"
+          "cpu1 1104 6 144 925022 2 21 0 0 0 0\nintr 1 2 3\nctxt 1990473\n",
+          "cpu 1 2 3 4\ncpu0 1 2 3 4\ncpu3 5 6 7 8\ncpu63 1 1 1 1\ncpu64 1 1 1 1\ncpu99999 1 1 1 1\n",
+          "cpu 18446744073709551615 18446744073709551615 18446744073709551615 18446744073709551615 1 1 1 1\n"
+          "cpu0 18446744073709551615 1 1 18446744073709551615\n",
+          "cpu -1 -2 -3 -4\ncpu-1 1 2 3 4\ncpu+2 1 2 3 4\ncpu 1 2 3 4\ncpux 1 2 3 4\n", "cpu0 " + long_line},
+         2000, [&](const std::string& s) {
+             std::istringstream in(s);
+             const CpuStat st = parse_cpu_stat(in);
+             assert(st.ncores >= 0 && st.ncores <= kMaxCores);
+             for (const auto& [a, b] : {std::pair{base.all, st.all}, std::pair{st.all, base.all}, std::pair{base.core[0], st.core[0]},
+                                        std::pair{st.core[1], base.core[1]}, std::pair{st.all, st.all}}) {
+                 const double f = busy_fraction(a, b);
+                 assert(std::isfinite(f) && f >= 0.0 && f <= 1.0);
+             }
          });
 
     fuzz({"some avg10=0.00 avg60=0.00 avg300=0.00 total=123456\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n",

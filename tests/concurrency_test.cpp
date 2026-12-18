@@ -96,7 +96,10 @@ static void pipeline() {
 
     std::thread sampler([&] {
         for (int i = 0; !stop.load(); ++i) {
-            synth.in.push({(i % 100) / 100.f, 0.1f, 0.2f, 0.3f, 1e6f, 1e6f, 1e6f});
+            Metrics m{(i % 100) / 100.f, 0.1f, 0.2f, 0.3f, 1e6f, 1e6f, 1e6f};
+            m.ncores = 1 + i % kMaxCores;  // core count changes every sample, so the chord grows and shrinks
+            for (int k = 0; k < m.ncores; ++k) m.cores[k] = static_cast<float>((i + k) % 11) / 10.f;
+            synth.in.push(m);
             std::this_thread::yield();
         }
     });
@@ -115,11 +118,13 @@ static void pipeline() {
         (void)synth.hits.hat.load();
         params.tone_vol.store(params.tone_vol.load() > 0.2f ? 0.1f : 0.3f);
         params.tone_src.store((params.tone_src.load() + 1) % kSrcCount);
-        params.drum_width.store(0.5f);
+        params.drum_width.store(params.drum_width.load() > 0.5f ? 0.f : 1.f);
+        params.chord_vol.store(params.chord_vol.load() > 0.1f ? 0.05f : 0.2f);
     }
     sampler.join();
     audio.join();
     assert(synth.hits.hat.load() > 0 && tap->pos.load() == 400u * 256);
+    assert(synth.chord_n > 1);  // the chord voice really ran with several cores
 }
 
 int main() {
