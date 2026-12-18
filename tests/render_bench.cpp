@@ -33,6 +33,7 @@ static double bench(const char* name, const Params& p, const Metrics& m, bool fa
             s.chord_n = kMaxCores;
             std::fill(s.chord_amp, s.chord_amp + kMaxCores, 1e-310);
             s.drone = 1e-310;
+            s.warmth = 1e-310;
         }
         std::vector<float> buf(kBlock * 2);
         const std::uint32_t blocks = static_cast<std::uint32_t>(kSr) * kSeconds / kBlock;
@@ -66,10 +67,10 @@ int main() {
 
     Params worst_p;  // every volume at its slider maximum, drone fully on
     for (auto* v : {&worst_p.tone_vol, &worst_p.drone_vol, &worst_p.chord_vol, &worst_p.hat_vol, &worst_p.tick_vol,
-                    &worst_p.kick_vol})
+                    &worst_p.kick_vol, &worst_p.net_vol, &worst_p.temp_vol, &worst_p.alarm_vol})
         v->store(0.5f);
     worst_p.drum_width.store(1.f);
-    Metrics worst{1, 1, 1, 1, 1e7f, 1e7f, 1e7f};  // every drum at its 25 hits/s cap
+    Metrics worst{1, 1, 1, 1, 1e7f, 1e7f, 1e7f, 1e9f, 100};  // every drum at its 25 hits/s cap, CPU hot: warmth + alarm
     worst.ncores = kMaxCores;
     worst.cores.fill(1.f);
     const double worst_ns = bench("worst", worst_p, worst);

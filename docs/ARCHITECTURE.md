@@ -10,6 +10,7 @@ flowchart LR
         P1["/proc/stat<br/>/proc/vmstat<br/>/proc/diskstats<br/>/proc/net/dev"]
         P2["/proc/pressure/memory"]
         P3["/proc/#lt;pid#gt;/stat"]
+        P4["/sys/class/hwmon"]
     end
 
     subgraph sampler["Sampler thread · every 100 ms"]
@@ -24,7 +25,7 @@ flowchart LR
         G["ImGui tabs<br/>graphs, FFT, spectrogram"]
     end
 
-    P1 & P2 & P3 --> S
+    P1 & P2 & P3 & P4 --> S
     S -- "SpscRing#lt;Metrics#gt;<br/>lock-free" --> A
     S -- "atomics + mutex<br/>(latest values, top list)" --> G
     G -- "Params<br/>atomic floats" --> A
@@ -69,6 +70,13 @@ and offline **Export WAV** both call it, so an export sounds exactly like what y
 - **Core chord:** one sine per CPU core (up to 64), on a major pentatonic scale two octaves above the
   drone root, an octave every 5 cores. Level is load², swelling over 400 ms, scaled by 1/√cores; notes are
   spread across the stereo width. Per-core load travels in `Metrics` (live only, not in recordings).
+- **Warmth:** CPU temperature (`hwmon.hpp`) as a tone a twelfth above the drone root. Warmth is
+  `(°C − 40) / 55` clamped to 0..1 (silent at 40 °C, full at 95 °C), gliding over 1 s; it sets both the
+  level and the brightness, as the 2nd and 3rd harmonics fade in with it. No sensor means NaN: silent.
+- **Alarm:** at or above `temp_alarm` (default 85 °C) a falling 880 → 660 Hz chime, 250 ms decay, starts
+  every 2 s. It stops only once the temperature is 3 °C below the threshold, so a reading that hovers at
+  the line doesn't start and stop it every sample. The state is kept per `Synth`, so WAV export and
+  replay chime exactly as live does.
 - **Mix:** the hi-hat is panned right and the tick left, using a balance law so the centre stays at full
   level. Each channel is then soft-clipped with `tanh`.
 
@@ -92,6 +100,15 @@ the tree only gets its CPU counted from its second sample, because its earlier c
 date. The top-processes table uses 1-second windows, because at 100 ms one clock tick is already 10% of a
 core.
 
+## CPU temperature (`hwmon.hpp`)
+
+At start, the sampler picks one directory under `/sys/class/hwmon` by its `name` file: a CPU driver
+(`k10temp`, `zenpower`, `coretemp`, `cpu_thermal`) first, `acpitz` as a fallback, the lowest `hwmonN` on a
+tie. Each sample then reads its `temp*_input` files (millidegrees) and keeps the hottest; values outside
+−50..150 °C are a broken sensor and are skipped. With no sensor the reading is NaN: the graph says so, the
+voices stay silent, nothing is sent over OSC and the CSV cell is empty. Nothing is printed. The selection
+and parsing take a root path, so `hwmon_test` runs them on fake trees.
+
 ## OSC output (`osc.hpp`)
 
 Off by default. When on, the **sampler thread** encodes each sample as OSC 1.0 messages (one UDP datagram
@@ -99,14 +116,14 @@ each, no bundles) into a stack buffer and sends them on a connected, non-blockin
 resolved with `getaddrinfo` only when the GUI changes host or port (they apply when the field loses focus),
 never per sample and never on the audio thread. A failed send (e.g. `ECONNREFUSED` when nothing listens) is
 counted and shown on the Session tab, never printed or thrown. Addresses (`/sysonify/cpu`, `mem`, `ctxt`,
-`faults`, `disk`, `net`, `tree/cpu`, `tree/mem`, `cores`) and their units are in `sysonify(1)`.
+`faults`, `disk`, `net`, `temp`, `tree/cpu`, `tree/mem`, `cores`) and their units are in `sysonify(1)`.
 
 ## Files sysonify writes
 
 | What | Where | Safety |
 |---|---|---|
 | Settings | `$XDG_CONFIG_HOME/sysonify/settings.ini` | Written to a temp file and then renamed over the old one, so a crash can't leave half a file. Every value is checked on load: out-of-range values are clamped, and NaN, junk or unknown keys are ignored. |
-| Recordings | `~/sysonify-recordings/session-*.csv` | A unique name every time, flushed every second, closed cleanly on Ctrl+C. A bad file is rejected with the number of the first bad line instead of being half-loaded. |
+| Recordings | `~/sysonify-recordings/session-*.csv` (`t,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors,net,temp`; `temp` empty without a sensor; older 8- and 9-column files still load) | A unique name every time, flushed every second, closed cleanly on Ctrl+C. A bad file is rejected with the number of the first bad line instead of being half-loaded. |
 | WAV exports | next to the CSV | Never overwrites: adds `-1`, `-2`, … to the name. |
 
 ## Tests

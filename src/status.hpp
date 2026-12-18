@@ -1,6 +1,7 @@
 #pragma once
 // One-line live status for the terminal, rewritten in place every sample.
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <string>
@@ -35,6 +36,7 @@ inline std::string format_status(const StatusInfo& s) {
     add("CPU %5.1f%% -> %4.0f Hz", s.m.cpu * 100.0, s.tone_hz);
     if (s.psi_ok) add(" | mem stall %4.1f%%", s.m.mem * 100.0);
     add(" | ctxt %6.0f/s | faults %6.0f/s | disk %6.0f KB/s", s.m.ctxt, s.m.faults, s.m.sectors / 2.0);
+    if (!std::isnan(s.m.temp)) add(" | temp %3.0f C", s.m.temp);  // plain C: the width cut counts bytes
     if (s.following) add(" | followed %d procs %4.1f%% CPU %4.1f%% RAM", s.tree_procs, s.m.tree_cpu * 100.0, s.m.tree_mem * 100.0);
     if (s.recording) add(" | REC");
     if (s.replaying) add(" | REPLAY");

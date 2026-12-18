@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <limits>
 #include <type_traits>
 
 constexpr int kMaxCores = 64;  // per-core load beyond this many cores is ignored
@@ -17,6 +18,7 @@ struct Metrics {
     // Event rates per second (not 0..1); they drive the percussion.
     float ctxt = 0, faults = 0, sectors = 0;
     float net = 0;  // network bytes/s, received + sent, over physical NICs
+    float temp = std::numeric_limits<float>::quiet_NaN();  // hottest CPU sensor in degrees C; NaN = no sensor
 
     // Per-core load 0..1 for cores 0..ncores-1 (offline cores read 0). Live only: recordings don't store it.
     int ncores = 0;
@@ -56,6 +58,9 @@ struct Params {
     std::atomic<float> kick_vol{0.3f}, kick_thresh{200.f};     // disk sectors/s (200 = 100 KB/s)
     std::atomic<float> net_vol{0.15f}, net_thresh{32768.f};    // network bytes/s (32 KB/s)
     std::atomic<float> chord_vol{0.12f};  // core chord: one pentatonic note per CPU core
+    std::atomic<float> temp_vol{0.08f};    // warmth voice: CPU temperature
+    std::atomic<float> alarm_vol{0.2f};    // over-temperature chime
+    std::atomic<float> temp_alarm{85.f};   // degrees C at which the chime starts
     std::atomic<float> drum_width{0.6f};  // 0 = all drums centred; 1 = hi-hat hard right, tick hard left, rain drops spread full width
 };
 static_assert(std::atomic<float>::is_always_lock_free && std::atomic<int>::is_always_lock_free);
@@ -65,6 +70,16 @@ inline double tone_hz(double base_hz, double octaves, double v) { return base_hz
 
 // Value 0..1 to drone intensity 0..1; sqrt lifts small values so a little pressure is already audible.
 inline double drone_level(double gain, double v) { return std::sqrt(std::clamp(v * gain, 0.0, 1.0)); }
+
+// CPU temperature (C) to warmth 0..1: neutral at 40 C and below, full at 95 C. No sensor (NaN) = 0.
+inline double warmth(double temp_c) { return temp_c > 40.0 ? std::min(1.0, (temp_c - 40.0) / 55.0) : 0.0; }
+
+// Over-temperature alarm with hysteresis: on at `thresh`, off only once below thresh - 3 C, so a reading
+// hovering at the line doesn't start and stop the chime every sample. NaN (no sensor) = off.
+constexpr double kAlarmHysteresis = 3.0;
+inline bool alarm_on(bool was_on, double temp_c, double thresh) {
+    return temp_c >= (was_on ? thresh - kAlarmHysteresis : thresh);
+}
 
 // Left/right gains for pan 0 (left) .. 0.5 (centre) .. 1 (right). Balance law: the centre is 1/1, so a
 // centred voice is exactly as loud as before panning existed, and only the far side is attenuated.

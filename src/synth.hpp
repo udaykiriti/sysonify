@@ -36,6 +36,14 @@ struct Synth {
         double env = 0, b0 = 0, a1 = 0, a2 = 0, x1 = 0, x2 = 0, y1 = 0, y2 = 0;
         PanGains pan{1, 1};
     } drop;
+    // Warmth (CPU temperature): a tone that fades in and brightens as the CPU heats up.
+    double warmth = 0, warm_phase = 0;  // warmth 0..1, smoothed
+    // Over-temperature alarm: a two-note chime every 2 s while on.
+    bool alarm = false;
+    double chime_clock = 0;  // seconds into the current 2 s cycle
+    struct Chime {
+        double env = 0, phase = 0, hz = 0;
+    } chime;
     std::uint64_t rng = 0x9E3779B97F4A7C15ULL;
 
     double rand01() {  // xorshift64: no locks, no allocation, fine for noise and timing jitter
@@ -80,6 +88,13 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
     const double net_vol = p.net_vol.load(std::memory_order_relaxed);
     const double net_p = hits_per_sec(s.last.net, p.net_thresh.load(std::memory_order_relaxed)) / sr;
     const double drop_decay = std::exp(-1.0 / (0.02 * sr));
+    const double temp_vol = p.temp_vol.load(std::memory_order_relaxed);
+    const double alarm_vol = p.alarm_vol.load(std::memory_order_relaxed);
+    const double warm_target = warmth(s.last.temp);
+    const double warm_glide = glide_coef(1.0, sr);  // temperature moves slowly; so does the voice
+    const double warm_inc = drone_base * 3 / sr;    // a twelfth above the drone root: low-mid, in key
+    s.alarm = alarm_on(s.alarm, s.last.temp, p.temp_alarm.load(std::memory_order_relaxed));
+    const double chime_decay = std::exp(-1.0 / (0.25 * sr));
 
     // Core chord, in the drone's key two octaves up. Notes spread left to right by core number; each
     // note's level is its core's load squared (idle cores fall silent), scaled so a full chord stays soft.
@@ -160,6 +175,35 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
             s.kick.phase -= std::floor(s.kick.phase);
             s.kick.t += 1.0 / sr;
             s.kick.env *= kick_decay;
+        }
+
+        // Warmth (CPU temperature): level and brightness both follow warmth. The 2nd and 3rd harmonics
+        // (from one sin/cos pair: sin 2x = 2sc, sin 3x = s(3 - 4s^2)) fade in as it heats, so a hot CPU
+        // sounds louder and edgier, never a new note.
+        s.warmth += (warm_target - s.warmth) * warm_glide;
+        if (s.warmth < 1e-5 && warm_target < 1e-5) s.warmth = 0;  // inaudible; stops a subnormal tail
+        if (s.warmth > 1e-4) {
+            const double sn = std::sin(kTwoPi * s.warm_phase), cs = std::cos(kTwoPi * s.warm_phase), w = s.warmth;
+            v += temp_vol * w * (sn + 0.5 * w * 2 * sn * cs + 0.25 * w * w * sn * (3 - 4 * sn * sn)) / 1.75;
+            s.warm_phase += warm_inc;
+            s.warm_phase -= std::floor(s.warm_phase);
+        }
+        // Alarm: while over the threshold, a falling 880 -> 660 Hz chime (0.3 s apart, 250 ms decay)
+        // starts every 2 s, the first one the moment the alarm turns on.
+        if (s.alarm) {
+            const double t0 = s.chime_clock;
+            if (t0 == 0) s.chime = {1, 0, 880.0};
+            s.chime_clock += 1.0 / sr;
+            if (t0 < 0.3 && s.chime_clock >= 0.3) s.chime = {1, s.chime.phase, 660.0};
+            if (s.chime_clock >= 2.0) s.chime_clock = 0;
+        } else {
+            s.chime_clock = 0;
+        }
+        if (s.chime.env > 1e-4) {
+            v += alarm_vol * s.chime.env * std::sin(kTwoPi * s.chime.phase);
+            s.chime.phase += s.chime.hz / sr;
+            s.chime.phase -= std::floor(s.chime.phase);
+            s.chime.env *= chime_decay;
         }
 
         // Rain (network): noise band-passed at a random 2.5-6 kHz (Q 4), 20 ms decay, panned at random

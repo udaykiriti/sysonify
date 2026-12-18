@@ -12,6 +12,7 @@
 
 #include "cpu.hpp"
 #include "events.hpp"
+#include "hwmon.hpp"
 #include "proctree.hpp"
 #include "psi.hpp"
 #include "recording.hpp"
@@ -30,7 +31,7 @@ static const std::string kTokens[] = {
     "0", "1", "-1", "18446744073709551615", "18446744073709551616", "9223372036854775807", "-9223372036854775808",
     "99999999999999999999999999", "1e300", "-1e300", "1e-400", "nan", "inf", "-inf", "0x1p+10", "3.5", " ", "  ",
     "\t", "\n", "\r\n", ",", "=", "(", ")", "some", "full", "total=", "avg10=", "ctxt", "pgfault", "sda", "t,",
-    "#", "tone_vol", "tone_src", "follow", "kick_thresh", "net_thresh", "lo:", "eth0:", std::string("\0", 1), "\xff\xfe", "é"};
+    "#", "tone_vol", "tone_src", "follow", "kick_thresh", "net_thresh", "lo:", "eth0:", "temp", "-128000", "45000", std::string("\0", 1), "\xff\xfe", "é"};
 
 // One mutation of `s`: truncate, drop/duplicate/flip a byte, splice a token, insert a NUL, or grow a long run.
 static std::string mutate(std::string s) {
@@ -127,7 +128,14 @@ int main() {
              (void)net_bytes_delta(n, net_base);
          });
 
-    fuzz({std::string(kCsvHeader) + "\n0,0.5,0.01,0,0,1000,200,0,5e4\n0.1,1,0,0.2,0.3,9e4,1e5,7,0\n",
+    fuzz({"45250\n", "-5000", "149999\n", "255000\n", "99999999999999999999", " 1 \n", long_line},
+         2000, [](const std::string& s) {
+             if (const auto t = parse_millideg(s)) assert(std::isfinite(*t) && *t > -50 && *t < 150);
+         });
+
+    fuzz({std::string(kCsvHeader) + "\n0,0.5,0.01,0,0,1000,200,0,5e4,61.5\n0.1,1,0,0.2,0.3,9e4,1e5,7,0,\n",
+          "0,0,0,0,0,0,0,0,0,-12\n0,0,0,0,0,0,0,0,0,999\n",
+          "t,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors,net\n0,0.5,0.01,0,0,1000,200,0,5e4\n",
           "t,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors\n0,0.5,0.01,0,0,1000,200,0\n",
           "0,0,0,0,0,1e300,1e300,1e300\n", "0,2,2,2,2,0,0,0\r\n", "0,0,0,0,0,0,0," + long_line + "\n"},
          1500, [](const std::string& s) {
@@ -138,6 +146,7 @@ int main() {
                  for (const auto& m : *rec) {
                      for (float r : {m.cpu, m.mem, m.tree_cpu, m.tree_mem}) assert(r >= 0.f && r <= 1.f);
                      for (float r : {m.ctxt, m.faults, m.sectors, m.net}) assert(std::isfinite(r) && r >= 0.f);
+                     assert(std::isnan(m.temp) || (m.temp >= -273.15f && m.temp <= 1000.f));
                  }
              } else {
                  assert(!err.empty());
