@@ -22,6 +22,7 @@ the spectrogram shows the tone rising with CPU and a kick drum on each burst of 
 <p align="center">
   <a href="#what-you-hear">What you hear</a> ·
   <a href="#features">Features</a> ·
+  <a href="#download">Download</a> ·
   <a href="#build">Build</a> ·
   <a href="#install">Install</a> ·
   <a href="#usage">Usage</a> ·
@@ -99,6 +100,18 @@ Both lines are real readings:
     <td align="center"><sub><b>Visualizer</b>: what you are hearing, drawn live</sub></td>
   </tr>
 </table>
+
+## Download
+
+Each [release](https://github.com/udaykiriti/sysonify/releases) has:
+
+- `sysonify-<version>-x86_64.AppImage`: one file for most x86-64 distros. `chmod +x` it and run it.
+- `sysonify-<version>-linux-x86_64.tar.gz`: the installed tree (`bin/`, `share/`). Unpack it and run
+  `bin/sysonify`, or copy it into `~/.local`.
+- `SHA256SUMS`: check a download with `sha256sum -c SHA256SUMS --ignore-missing`.
+
+> [!NOTE]
+> Releases are built on Ubuntu 24.04 and need glibc 2.39 or newer. On older systems, [build from source](#build).
 
 ## Build
 

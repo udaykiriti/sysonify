@@ -137,3 +137,7 @@ Work done by a parallel agent; reviewed and merged here.
 `/sysonify/net` (KB/s, received + sent), also during replay. Fix: a message too big for the buffer was sent as
 an empty datagram and counted as sent; it now counts as an error. Test: exact 64-core message size.
 Work done by a parallel agent; reviewed and merged here.
+
+## 28. First release, v0.1.0
+Tagged and published by the release workflow on its first run: AppImage, tarball and SHA256SUMS. Checked by
+downloading: checksums match, and the Ubuntu-built AppImage runs on openSUSE. README gains a Download section.
