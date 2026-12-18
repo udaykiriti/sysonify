@@ -371,7 +371,7 @@ void session_ui(const Params& p, Shared& sh, Ui& ui) {
     }
     ImGui::Text("Sent %u messages, %u errors", sh.osc_sent.load(), sh.osc_errors.load());
     if (!err.empty()) ImGui::TextWrapped("Last error: %s", err.c_str());
-    ImGui::TextDisabled("/sysonify/cpu mem tree/cpu tree/mem (%%), ctxt faults (/s), disk (KB/s), cores (i n, f %% each)");
+    ImGui::TextDisabled("/sysonify/cpu mem tree/cpu tree/mem (%%), ctxt faults (/s), disk net (KB/s), cores (i n, f %% each)");
 }
 
 // Colormap for the spectrogram: black -> purple -> orange -> pale yellow as t goes 0..1.

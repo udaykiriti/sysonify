@@ -82,22 +82,27 @@ int main() {
     Metrics m;
     m.cpu = 0.25f;
     m.sectors = 2048;  // 1024 KB/s
+    m.net = 3072;      // 3 KB/s
     m.ncores = 2;
     m.cores[0] = 0.5f;
     m.cores[1] = 1.f;
     OscStats st;
     osc_send_metrics(tx, m, false, st);
-    assert(st.sent == 6 && st.errors == 0);
+    assert(st.sent == 7 && st.errors == 0);
     assert(recv_one(rx) == enc("/sysonify/cpu", {25.f}));
     for (int i = 0; i < 3; ++i) recv_one(rx);  // mem ctxt faults
     assert(recv_one(rx) == enc("/sysonify/disk", {1024.f}));
+    assert(recv_one(rx) == enc("/sysonify/net", {3.f}));
     assert(recv_one(rx) == enc("/sysonify/cores", {std::int32_t{2}, 50.f, 100.f}));
     osc_send_metrics(tx, m, true, st);  // following adds tree/cpu and tree/mem
-    assert(st.sent == 6 + 8);
-    // 64 cores fit the sender's buffer.
+    assert(st.sent == 7 + 9);
+    // 64 cores fit the sender's 512-byte buffer (a message that didn't would count as an error).
+    std::vector<OscArg> cores(kMaxCores + 1, 1.f);
+    cores[0] = std::int32_t{kMaxCores};
+    assert(enc("/sysonify/cores", cores).size() == 344);
     m.ncores = kMaxCores;
     osc_send_metrics(tx, m, false, st);
-    assert(st.errors == 0);
+    assert(st.sent == 7 + 9 + 7 && st.errors == 0);
     close(rx);
 
     // Nothing listening: errors are counted, never thrown or printed.
@@ -105,7 +110,7 @@ int main() {
     assert(dead.open("127.0.0.1", rx_port).empty());
     OscStats ds;
     for (int i = 0; i < 5; ++i) osc_send_metrics(dead, m, true, ds);
-    assert(ds.errors > 0 && !ds.last_error.empty() && ds.sent + ds.errors == 5 * 8);
+    assert(ds.errors > 0 && !ds.last_error.empty() && ds.sent + ds.errors == 5 * 9);
     std::printf("osc_test: closed port -> %u errors, last: %s\n", ds.errors, ds.last_error.c_str());
 
     // Unresolvable host and an unsent socket.

@@ -104,12 +104,12 @@ struct OscStats {
 };
 
 // One sample as OSC messages, in the units the GUI shows: cpu, mem, tree/cpu, tree/mem and each core in
-// percent (0..100); ctxt and faults per second; disk in KB/s. The tree is sent only while following.
+// percent (0..100); ctxt and faults per second; disk and net in KB/s. The tree is sent only while following.
 inline void osc_send_metrics(OscSender& out, const Metrics& m, bool following, OscStats& st) {
-    std::uint8_t buf[512];  // fits /sysonify/cores with 64 cores (348 bytes)
+    std::uint8_t buf[512];  // per message; /sysonify/cores with 64 cores is the largest (344 bytes)
     const auto send = [&](std::string_view addr, std::span<const OscArg> args) {
         const std::size_t n = osc_encode(buf, addr, args);
-        if (auto e = out.send({buf, n}); e.empty()) {
+        if (auto e = n ? out.send({buf, n}) : "message too long"; e.empty()) {
             ++st.sent;
         } else {
             ++st.errors;
@@ -125,6 +125,7 @@ inline void osc_send_metrics(OscSender& out, const Metrics& m, bool following, O
     send1("/sysonify/ctxt", m.ctxt);
     send1("/sysonify/faults", m.faults);
     send1("/sysonify/disk", m.sectors / 2.f);
+    send1("/sysonify/net", m.net / 1024.f);  // recordings store net too, so it is sent during replay
     if (following) {
         send1("/sysonify/tree/cpu", m.tree_cpu * 100.f);
         send1("/sysonify/tree/mem", m.tree_mem * 100.f);

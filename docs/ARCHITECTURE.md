@@ -98,7 +98,8 @@ Off by default. When on, the **sampler thread** encodes each sample as OSC 1.0 m
 each, no bundles) into a stack buffer and sends them on a connected, non-blocking IPv4 socket. The target is
 resolved with `getaddrinfo` only when the GUI changes host or port (they apply when the field loses focus),
 never per sample and never on the audio thread. A failed send (e.g. `ECONNREFUSED` when nothing listens) is
-counted and shown on the Session tab, never printed or thrown. Addresses and units are in `sysonify(1)`.
+counted and shown on the Session tab, never printed or thrown. Addresses (`/sysonify/cpu`, `mem`, `ctxt`,
+`faults`, `disk`, `net`, `tree/cpu`, `tree/mem`, `cores`) and their units are in `sysonify(1)`.
 
 ## Files sysonify writes
 

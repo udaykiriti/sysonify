@@ -132,3 +132,8 @@ The sampler thread sends cpu, mem, ctxt, faults, disk, tree cpu/mem and per-core
 section (enable, host, port, sent/error counts, last error), saved settings, `--osc HOST:PORT` for one run (not
 saved), man page and `--help` updated. Off by default. Test: `osc_test` (encoding, padding, loopback, refused port).
 Work done by a parallel agent; reviewed and merged here.
+
+## 27. OSC sends network traffic
+`/sysonify/net` (KB/s, received + sent), also during replay. Fix: a message too big for the buffer was sent as
+an empty datagram and counted as sent; it now counts as an error. Test: exact 64-core message size.
+Work done by a parallel agent; reviewed and merged here.

@@ -223,7 +223,7 @@ messages:
 |---|---|
 | `/sysonify/cpu`, `/sysonify/mem` | float percent, 0 to 100 |
 | `/sysonify/ctxt`, `/sysonify/faults` | float, per second |
-| `/sysonify/disk` | float KB/s |
+| `/sysonify/disk`, `/sysonify/net` | float KB/s (network: received + sent) |
 | `/sysonify/tree/cpu`, `/sysonify/tree/mem` | float percent, only while following a process tree |
 | `/sysonify/cores` | int core count, then a float percent per core |
 
