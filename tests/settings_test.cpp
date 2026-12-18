@@ -91,5 +91,78 @@ int main() {
 
     assert(!save_settings(a, "", "/proc/nope/settings.ini"));
 
+    // Key and scale: round trip; out of range or fractional is ignored.
+    {
+        Params k;
+        k.scale = 3;
+        k.root = 2;
+        k.drone_base_hz = static_cast<float>(root_hz(2, 55));
+        std::stringstream ks;
+        save_settings(k, "", ks);
+        Params k2;
+        load_settings(k2, f3, ks);
+        assert(k2.scale == 3 && k2.root == 2 && k2.drone_base_hz == k.drone_base_hz.load());
+        std::stringstream kbad("scale=6\nscale=-1\nscale=1.5\nroot=12\nroot=-1\n");
+        load_settings(k2, f3, kbad);
+        assert(k2.scale == 3 && k2.root == 2);
+        std::stringstream kedge("scale=5\nroot=0\n");  // root alone: the drone moves to that note
+        load_settings(k2, f3, kedge);
+        assert(k2.scale == 5 && k2.root == 0 && std::fabs(k2.drone_base_hz - 65.406f) < 0.01f);
+    }
+    // A file from before root/scale existed: same drone pitch, scale 0, root = the nearest note.
+    {
+        Params o;
+        std::stringstream old("drone_base_hz=60\nchord_vol=0.2\n");
+        load_settings(o, f3, old);
+        assert(o.drone_base_hz == 60.f && o.root == 11 && o.scale == 0);
+        Params o2;
+        std::stringstream old2("chord_vol=0.2\n");
+        load_settings(o2, f3, old2);
+        assert(o2.drone_base_hz == def.drone_base_hz.load() && o2.root == def.root.load());
+    }
+
+    // Presets: only known sound settings, values inside each range, the key kept; Default = defaults.
+    for (int i = 0; i < kPresetCount; ++i) {
+        for (const auto& [key, v] : kPresets[i].values) {
+            if (!key) continue;
+            int found = 0;
+            for (const auto& s : kFloatSettings)
+                if (std::string_view(key) == s.key) {
+                    ++found;
+                    assert(v >= s.lo && v <= s.hi);
+                    assert(s.field != &Params::drone_base_hz);
+                }
+            assert(found == 1);
+        }
+        Params pp;
+        pp.root = 4;
+        pp.scale = 2;
+        pp.drone_base_hz = 41.2f;
+        pp.tone_src = kSrcTreeCpu;
+        apply_preset(pp, i);
+        assert(pp.root == 4 && pp.scale == 2 && pp.drone_base_hz == 41.2f && pp.tone_src == def.tone_src.load());
+    }
+    {
+        Params dp;
+        dp.tone_vol = 0.01f;
+        dp.hat_thresh = 999.f;
+        apply_preset(dp, 0);
+        for (const auto& s : kFloatSettings) assert((dp.*s.field).load() == (def.*s.field).load());
+        for (const auto& s : kIntSettings) assert((dp.*s.field).load() == (def.*s.field).load());
+        Params al;
+        apply_preset(al, kPresetCount - 1);  // Alarm only: just the chime is left
+        assert(std::string_view(kPresets[kPresetCount - 1].name) == "Alarm only");
+        for (const auto& s : kFloatSettings)
+            if (std::string_view(s.key).ends_with("_vol")) assert(((al.*s.field).load() > 0) == (s.field == &Params::alarm_vol));
+    }
+    // Reset puts the key back too.
+    {
+        Params r;
+        r.root = 1;
+        r.scale = 4;
+        reset_settings(r);
+        assert(r.root == def.root.load() && r.scale == def.scale.load());
+    }
+
     std::puts("settings_test: ok");
 }

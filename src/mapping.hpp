@@ -62,6 +62,8 @@ struct Params {
     std::atomic<float> alarm_vol{0.2f};    // over-temperature chime
     std::atomic<float> temp_alarm{85.f};   // degrees C at which the chime starts
     std::atomic<float> drum_width{0.6f};  // 0 = all drums centred; 1 = hi-hat hard right, tick hard left, rain drops spread full width
+    std::atomic<int> scale{0};  // index into kScales: the chord's and warmth voice's scale on the drone root
+    std::atomic<int> root{9};   // key note 0..11 (C..B); the default drone 55 Hz is A1. Kept in step with drone_base_hz
 };
 static_assert(std::atomic<float>::is_always_lock_free && std::atomic<int>::is_always_lock_free);
 
@@ -91,12 +93,48 @@ inline PanGains pan_gains(double pan) {
     return {std::min(1.0, 2.0 * (1.0 - pan)), std::min(1.0, 2.0 * pan)};
 }
 
-// Core chord: core i plays degree i%5 of a major pentatonic scale on `root`, climbing an octave every
-// 5 cores over 3 octaves. Past 15 cores notes repeat, detuned slightly so equal notes don't phase-stack.
-inline double chord_hz(double root, int core) {
-    static constexpr int kSemis[5] = {0, 2, 4, 7, 9};
-    const int deg = core % 5, oct = (core / 5) % 3, lap = core / 15;
-    return root * std::exp2(oct + kSemis[deg] / 12.0) * (1.0 + 0.003 * lap);
+// Scales for the core chord and the warmth voice, as semitones above the root.
+struct Scale {
+    const char* name;
+    int n;          // notes per octave
+    int semis[7];   // first n used, ascending, all < 12
+    double warm;    // warmth voice pitch as a multiple of the drone root: a pure twelfth (3:1) where the scale has a fifth
+};
+inline constexpr Scale kScales[] = {
+    {"Major pentatonic", 5, {0, 2, 4, 7, 9}, 3.0},
+    {"Minor pentatonic", 5, {0, 3, 5, 7, 10}, 3.0},
+    {"Major", 7, {0, 2, 4, 5, 7, 9, 11}, 3.0},
+    {"Natural minor", 7, {0, 2, 3, 5, 7, 8, 10}, 3.0},
+    {"Dorian", 7, {0, 2, 3, 5, 7, 9, 10}, 3.0},
+    {"Whole-tone", 6, {0, 2, 4, 6, 8, 10}, 3.1748021039363987},  // no fifth: the augmented fifth, 2 * 2^(8/12)
+};
+inline constexpr int kScaleCount = static_cast<int>(std::size(kScales));
+inline constexpr const char* kNoteNames[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+
+inline const Scale& scale_of(int i) { return kScales[std::clamp(i, 0, kScaleCount - 1)]; }
+
+// Core chord: core i plays degree i%n of the scale on `root`, climbing an octave every n cores over 3
+// octaves. Past 3n cores notes repeat, detuned slightly so equal notes don't phase-stack.
+inline double chord_hz(double root, int core, int scale = 0) {
+    const Scale& sc = scale_of(scale);
+    const int deg = core % sc.n, oct = (core / sc.n) % 3, lap = core / (3 * sc.n);
+    return root * std::exp2(oct + sc.semis[deg] / 12.0) * (1.0 + 0.003 * lap);
+}
+
+// Key note (0 = C .. 11 = B, equal temperament, A = 55 Hz) in the octave nearest `near_hz`, kept inside
+// the drone's 30..220 Hz range.
+inline double root_hz(int note, double near_hz) {
+    double f = 55.0 * std::exp2((std::clamp(note, 0, 11) - 9) / 12.0);  // octave 1: C1 32.7 .. B1 61.7 Hz
+    f *= std::exp2(std::round(std::log2(std::max(near_hz, 1.0) / f)));
+    while (f > 220.0 + 1e-9) f /= 2;
+    while (f < 30.0) f *= 2;
+    return f;
+}
+
+// The note (0..11) nearest a frequency.
+inline int nearest_note(double hz) {
+    const int n = static_cast<int>(std::lround(12.0 * std::log2(std::max(hz, 1.0) / 55.0))) + 9;
+    return ((n % 12) + 12) % 12;
 }
 
 // Event rate to drum hits per second: silent up to the threshold, then +4 hits/s per doubling, capped.
