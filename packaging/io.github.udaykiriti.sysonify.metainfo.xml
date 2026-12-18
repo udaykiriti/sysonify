@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.udaykiriti.sysonify</id>
+  <name>sysonify</name>
+  <summary>Hear your machine: system activity turned into sound</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.udaykiriti">
+    <name>udaykiriti</name>
+  </developer>
+  <description>
+    <p>
+      sysonify turns what your Linux machine is doing into sound. CPU load becomes pitch, memory
+      pressure becomes a drone, and context switches, page faults and disk I/O become drums.
+    </p>
+    <p>
+      Follow one process tree, such as a build, and watch it on live graphs, a spectrum and a
+      spectrogram. Each sound can be driven by any machine-wide metric or by the followed process tree.
+    </p>
+    <ul>
+      <li>Map any metric to tone, drone and drums</li>
+      <li>Follow a process tree by name or PID</li>
+      <li>Record sessions, replay them and export to WAV</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">sysonify.desktop</launchable>
+  <provides>
+    <binary>sysonify</binary>
+  </provides>
+  <url type="homepage">https://github.com/udaykiriti/sysonify</url>
+  <url type="bugtracker">https://github.com/udaykiriti/sysonify/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Following a ninja build: visualizer and monitor</caption>
+      <image>https://raw.githubusercontent.com/udaykiriti/sysonify/main/docs/screenshots/hero.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Monitor tab with live graphs</caption>
+      <image>https://raw.githubusercontent.com/udaykiriti/sysonify/main/docs/screenshots/monitor.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Sound tab: tone, drone and percussion controls</caption>
+      <image>https://raw.githubusercontent.com/udaykiriti/sysonify/main/docs/screenshots/sound.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Visualizer: drum lights, waveform, spectrum and spectrogram</caption>
+      <image>https://raw.githubusercontent.com/udaykiriti/sysonify/main/docs/screenshots/visualizer.png</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>System</category>
+    <category>Monitor</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-18">
+      <description>
+        <p>First release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

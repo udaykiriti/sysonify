@@ -83,3 +83,9 @@ and keeps the visuals running. A failed device open is no longer fatal, and GLFW
 GitHub Actions builds, tests and trial-installs every push and pull request with GCC and Clang on Ubuntu 24.04.
 GLFW's X11 backend is now enabled automatically when its headers are present (`-DSYSONIFY_X11` to force),
 so sysonify also runs on X11 desktops. README: live CI badge, a tested apt dependency line.
+
+## 20. Releases: AppImage, tarball, AppStream metadata
+Pushing a `v*` tag builds, tests and publishes a GitHub Release with an AppImage, a tarball of the installed
+tree and SHA256SUMS; the job fails if the tag doesn't match `project(VERSION)`. AppStream metainfo (validated
+with appstream-util and appstreamcli) is installed so software centres can list sysonify with screenshots.
+Work done by a parallel agent; reviewed and merged here.

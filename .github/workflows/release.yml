@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tag matches project version
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          project=$(sed -nE 's/^project\(sysonify VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
+          if [ "$version" != "$project" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match project(sysonify VERSION $project) in CMakeLists.txt"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config g++ clang \
+            libwayland-dev wayland-protocols libxkbcommon-dev \
+            libegl-dev libgl-dev mesa-common-dev \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+
+      - name: Build
+        run: cmake --build build -j4
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Install into AppDir
+        run: |
+          DESTDIR="$PWD/AppDir" cmake --install build
+          AppDir/usr/bin/sysonify --version
+
+      - name: Tarball
+        run: |
+          name=sysonify-${{ steps.version.outputs.version }}-linux-x86_64
+          mkdir -p dist
+          tar -C AppDir -czf "dist/$name.tar.gz" --transform "s,^usr,$name," usr
+
+      - name: AppImage
+        env:
+          LINUXDEPLOY_OUTPUT_VERSION: ${{ steps.version.outputs.version }}
+          APPIMAGE_EXTRACT_AND_RUN: 1  # no FUSE on the runner
+        run: |
+          wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage
+          ./linuxdeploy-x86_64.AppImage --appimage-extract-and-run --appdir AppDir \
+            --desktop-file AppDir/usr/share/applications/sysonify.desktop \
+            --icon-file AppDir/usr/share/icons/hicolor/scalable/apps/sysonify.svg \
+            --output appimage
+          mv sysonify-*.AppImage dist/sysonify-${{ steps.version.outputs.version }}-x86_64.AppImage
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS && cat SHA256SUMS
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "sysonify ${{ steps.version.outputs.version }}" --generate-notes

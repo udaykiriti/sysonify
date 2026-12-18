@@ -53,13 +53,14 @@ target_compile_definitions(sysonify PRIVATE SYSONIFY_VERSION="${PROJECT_VERSION}
 target_link_libraries(sysonify PRIVATE miniaudio imgui)
 
 # `cmake --install build` (default prefix /usr/local; use --prefix ~/.local for a per-user install):
-# the binary, a launcher entry, the icon and a man page.
+# the binary, a launcher entry, the icon, a man page and AppStream metadata.
 include(GNUInstallDirs)
 configure_file(data/sysonify.1 ${CMAKE_CURRENT_BINARY_DIR}/sysonify.1 @ONLY)
 install(TARGETS sysonify RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES data/sysonify.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES data/sysonify.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/sysonify.1 DESTINATION ${CMAKE_INSTALL_MANDIR}/man1)
+install(FILES packaging/io.github.udaykiriti.sysonify.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 
 enable_testing()
 foreach(t ring_test psi_test mapping_test proctree_test events_test recording_test settings_test scope_test status_test capture_test)
