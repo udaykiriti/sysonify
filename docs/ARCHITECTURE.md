@@ -67,10 +67,17 @@ and offline **Export WAV** both call it, so an export sounds exactly like what y
 - **Rain:** network bytes/s (rx + tx from `/proc/net/dev`, physical NICs only) on the same Poisson law.
   Each drop is noise through a band-pass at a random 2.5–6 kHz, 20 ms long, panned at random across the
   stereo width. Interfaces that appear, vanish or reset between samples add nothing, so there are no spikes.
-- **Core chord:** one sine per CPU core (up to 64), on a major pentatonic scale two octaves above the
-  drone root, an octave every 5 cores. Level is load², swelling over 400 ms, scaled by 1/√cores; notes are
+- **Key:** `root` (C..B) and `scale` (`kScales` in `mapping.hpp`: major pentatonic by default, minor
+  pentatonic, major, natural minor, dorian, whole-tone; `constexpr` tables, so `render()` only indexes them).
+  The drone's base pitch *is* the key: picking a root moves `drone_base_hz` to that note (A = 55 Hz, equal
+  temperament) in the octave nearest the current pitch, and moving the slider sets `root` to the nearest
+  note. The default 55 Hz is exactly A1, so the default key (A major pentatonic) sounds as before. On load
+  the drone pitch wins: a file from before `root` existed keeps its pitch and gets the nearest note.
+- **Core chord:** one sine per CPU core (up to 64), on the scale two octaves above the drone root, an
+  octave every *n* cores (*n* = notes in the scale, 5 for the pentatonics). Level is load², swelling over 400 ms, scaled by 1/√cores; notes are
   spread across the stereo width. Per-core load travels in `Metrics` (live only, not in recordings).
-- **Warmth:** CPU temperature (`hwmon.hpp`) as a tone a twelfth above the drone root. Warmth is
+- **Warmth:** CPU temperature (`hwmon.hpp`) as a tone a pure twelfth (3:1) above the drone root, or an
+  augmented fifth plus an octave in the whole-tone scale, which has no fifth. Warmth is
   `(°C − 40) / 55` clamped to 0..1 (silent at 40 °C, full at 95 °C), gliding over 1 s; it sets both the
   level and the brightness, as the 2nd and 3rd harmonics fade in with it. No sensor means NaN: silent.
 - **Alarm:** at or above `temp_alarm` (default 85 °C) a falling 880 → 660 Hz chime, 250 ms decay, starts
@@ -79,6 +86,17 @@ and offline **Export WAV** both call it, so an export sounds exactly like what y
   replay chime exactly as live does.
 - **Mix:** the hi-hat is panned right and the tick left, using a balance law so the centre stays at full
   level. Each channel is then soft-clipped with `tanh`.
+
+## Presets and keys
+
+Sound presets (`kPresets` in `settings.hpp`) are `constexpr` lists of `kFloatSettings` keys and values.
+`apply_preset()` stores the defaults, then the preset's values clamped to each setting's range, through the
+same `Params` atomics as the sliders. It keeps the key (root, scale, drone pitch) and touches nothing
+outside `Params` (follow target, OSC). "Reset sound settings" is the Default preset plus the default key.
+
+GUI keyboard shortcuts (M mute, R record, 1-4 tabs, F11 fullscreen, ? or F1 help) are read in
+`shortcuts()` in `main.cpp` and ignored while `io.WantTextInput` is set, so typing in a text field never
+triggers them. Mute is an atomic the audio callback reads.
 
 ## Following a process tree (`proctree.hpp`)
 

@@ -37,7 +37,7 @@ Overrides the saved target for this run.
 Open on \fBmonitor\fR, \fBsound\fR, \fBvisualizer\fR or \fBsession\fR.
 .TP
 .B \-\-mute
-Render the sound for the visualizers but play silence.
+Render the sound for the visualizers but play silence (\fBM\fR in the window unmutes).
 .TP
 .BR \-\-osc " " \fIHOST\fR:\fIPORT\fR
 Send the metrics as OSC 1.0 messages over UDP (IPv4) to \fIHOST\fR:\fIPORT\fR every 100 ms,
@@ -52,6 +52,31 @@ Print usage and exit.
 .TP
 .BR \-V ", " \-\-version
 Print the version and exit.
+.SH KEYBOARD
+In the window, while no text field is being edited:
+.TP
+.B M
+Mute or unmute.
+.TP
+.B R
+Start or stop recording.
+.TP
+.BR 1 ", " 2 ", " 3 ", " 4
+Show the Monitor, Sound, Visualizer or Session tab.
+.TP
+.B F11
+Toggle fullscreen.
+.TP
+.BR ? ", " F1
+Show these shortcuts.
+.SH SOUND
+The Sound tab sets the key: a \fBRoot\fR note (C to B; the drone plays it, default A at 55\ Hz) and a
+\fBScale\fR (major pentatonic, the default; minor pentatonic, major, natural minor, dorian, whole-tone)
+that the core chord and the warmth voice follow.
+\fBPreset\fR applies a built-in mix: \fBDefault\fR, \fBCalm\fR (quieter drums, soft chord),
+\fBBusy\fR (drums and rain start at lower rates), \fBAmbient\fR (drone and chord forward, drums
+near silent) or \fBAlarm only\fR (everything silent but the over-temperature chime).
+A preset keeps the key; \fBReset sound settings\fR also resets the key.
 .SH OSC
 When OSC output is on (Session tab, off by default, or \fB\-\-osc\fR), each sample sends one
 datagram per message, each with float arguments:
@@ -69,6 +94,9 @@ Send errors are counted on the Session tab, never printed.
 Sound settings, the follow target and the OSC target, saved on exit (default \fI~/.config/sysonify/\fR).
 The CPU temperature voices use \fBtemp_vol\fR (warmth volume, 0\-0.5), \fBalarm_vol\fR (chime volume,
 0\-0.5) and \fBtemp_alarm\fR (alarm threshold, 50\-110\ \(deC).
+The key is \fBroot\fR (0\-11, C to B) and \fBscale\fR (0\-5, in the order above); out-of-range
+values are ignored. \fBdrone_base_hz\fR wins over \fBroot\fR, so a file without \fBroot\fR keeps
+its drone pitch.
 .TP
 .I ~/sysonify-recordings/session-*.csv
 Recorded sessions; exported WAV files are written next to them.

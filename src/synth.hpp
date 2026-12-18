@@ -92,7 +92,8 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
     const double alarm_vol = p.alarm_vol.load(std::memory_order_relaxed);
     const double warm_target = warmth(s.last.temp);
     const double warm_glide = glide_coef(1.0, sr);  // temperature moves slowly; so does the voice
-    const double warm_inc = drone_base * 3 / sr;    // a twelfth above the drone root: low-mid, in key
+    const int scale = p.scale.load(std::memory_order_relaxed);
+    const double warm_inc = drone_base * scale_of(scale).warm / sr;  // a twelfth above the drone root: low-mid, in key
     s.alarm = alarm_on(s.alarm, s.last.temp, p.temp_alarm.load(std::memory_order_relaxed));
     const double chime_decay = std::exp(-1.0 / (0.25 * sr));
 
@@ -112,7 +113,7 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
     for (int k = 0; k < s.chord_n; ++k) {
         const double load = k < ncores ? std::clamp(static_cast<double>(s.last.cores[k]), 0.0, 1.0) : 0.0;
         chord_target[k] = chord_gain * load * load;
-        chord_inc[k] = chord_hz(drone_base * 4, k) / sr;
+        chord_inc[k] = chord_hz(drone_base * 4, k, scale) / sr;
         chord_pan[k] = pan_gains(ncores > 1 ? 0.5 + width * (k / (ncores - 1.0) - 0.5) : 0.5);
         osc_c[k] = std::cos(kTwoPi * s.chord_phase[k]);
         osc_s[k] = std::sin(kTwoPi * s.chord_phase[k]);

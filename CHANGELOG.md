@@ -153,3 +153,11 @@ every 2 s and stops 3 °C below it. Sound tab sliders, a Monitor graph with the 
 column (older files still load), `/sysonify/temp` over OSC, and the status line. No sensor: the metric is simply
 absent. Test: `hwmon_test` on fake sysfs trees, plus recording, settings, OSC, status and fuzz tests.
 Work done by a parallel agent; reviewed and merged here.
+
+## 31. Key, scale, sound presets and keyboard shortcuts
+Pick the root note (C to B) and a scale: major pentatonic (the default, so nothing changes), minor pentatonic,
+major, natural minor, dorian or whole-tone. The drone plays the root; the core chord and the warmth tone follow
+the scale. Built-in presets: Default, Calm, Busy, Ambient, Alarm only; they keep your key. Shortcuts: M mute,
+R record, 1-4 tabs, F11 fullscreen, ? or F1 help; ignored while typing. Mute is now also a checkbox. Old
+settings files load with their exact drone pitch. Man page gains KEYBOARD and SOUND sections.
+Work done by a parallel agent; reviewed and merged here.

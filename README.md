@@ -77,8 +77,11 @@ Both lines are real readings:
 
 - **Monitor:** 30-second graphs of CPU, memory stall, context switches, page faults, disk and network, plus a
   **per-core heat strip** (one row per core).
-- **Core chord:** every CPU core plays a soft note from a pentatonic scale in the drone's key, spread
+- **Core chord:** every CPU core plays a soft note from the chosen scale in the drone's key, spread
   across the stereo field. A busy machine becomes a chord; an idle one goes quiet.
+- **Key, scale and presets:** pick the root note and a scale (pentatonic, major, minor, dorian, whole-tone),
+  or start from a preset: Default, Calm, Busy, Ambient or Alarm only.
+- **CPU temperature:** a warmth tone that rises with heat, and a soft chime while the CPU is over 85 °C.
 - **Network rain:** traffic on physical network cards (not `lo`, Docker, VM bridges or VPN tunnels,
   which would count it twice) plays as soft, randomly pitched drops. Silent below 32 KB/s by default.
 - **Follow a process tree** by name or PID (`ninja`, `make`, `cargo`, `1234`) with a live
@@ -184,6 +187,20 @@ sysonify --screenshot shot.ppm --delay 10  # save the window after 10 s and quit
 > Run `sysonify --follow ninja`, start your build in another terminal, and listen. The tone climbs as the
 > build fills the cores, the hi-hat speeds up with scheduler activity, and the kick marks bursts of disk
 > activity. Following costs about 1% of one core.
+
+<details>
+<summary><b>Keyboard shortcuts</b></summary>
+
+| Key | Action |
+|---|---|
+| `M` | Mute / unmute |
+| `R` | Start / stop recording |
+| `1` to `4` | Monitor, Sound, Visualizer, Session tab |
+| `F11` | Fullscreen |
+| `?` or `F1` | Show the shortcuts |
+
+Shortcuts are ignored while you type in a text field.
+</details>
 
 <details>
 <summary><b>Command-line reference</b></summary>

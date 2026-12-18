@@ -167,7 +167,7 @@ int main() {
                  const float v = (p.*fs.field).load();
                  assert(std::isfinite(v) && v >= fs.lo && v <= fs.hi);
              }
-             for (const auto& [key, field] : kSourceSettings) assert((p.*field).load() >= 0 && (p.*field).load() < kSrcCount);
+             for (const auto& is : kIntSettings) assert((p.*is.field).load() >= is.lo && (p.*is.field).load() <= is.hi);
          });
 
     std::puts("parsers_fuzz_test: ok");

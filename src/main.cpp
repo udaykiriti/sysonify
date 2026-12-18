@@ -48,13 +48,14 @@ namespace {
 #endif
 constexpr bool kHasX11 = SYSONIFY_HAS_X11;
 
-bool g_mute = false;  // --mute: render (the visualizers still see it) but send silence. Set before audio starts.
+// --mute or M: render (the visualizers still see it) but send silence.
+std::atomic<bool> g_mute{false};
 
 void audio_callback(ma_device* dev, void* out, const void*, ma_uint32 frames) {
     auto& s = *static_cast<Synth*>(dev->pUserData);
     while (auto m = s.in.pop()) s.last = *m;  // keep the latest
     render(s, static_cast<float*>(out), frames, dev->playback.channels);
-    if (g_mute) std::fill_n(static_cast<float*>(out), frames * dev->playback.channels, 0.f);
+    if (g_mute.load(std::memory_order_relaxed)) std::fill_n(static_cast<float*>(out), frames * dev->playback.channels, 0.f);
 }
 
 // Command line. Everything is optional; with no arguments sysonify runs as usual.
@@ -165,10 +166,12 @@ void source_combo(const char* label, std::atomic<int>& src) {
     if (ImGui::Combo(label, &s, kSourceNames, kSrcCount)) src.store(s);
 }
 
-void slider(const char* label, std::atomic<float>& a, float lo, float hi, const char* fmt = "%.2f",
+bool slider(const char* label, std::atomic<float>& a, float lo, float hi, const char* fmt = "%.2f",
             ImGuiSliderFlags flags = 0) {
     float v = a.load();
-    if (ImGui::SliderFloat(label, &v, lo, hi, fmt, flags)) a.store(v);
+    if (!ImGui::SliderFloat(label, &v, lo, hi, fmt, flags)) return false;
+    a.store(v);
+    return true;
 }
 
 // One drum's controls. `scale` converts the threshold to the display unit (sectors -> KB).
@@ -273,7 +276,27 @@ struct Ui {
     std::atomic<int> export_state{kIdle};
     std::atomic<float> export_progress{0};
     std::string export_msg;
+
+    GLFWwindow* win = nullptr;
+    int win_x = 0, win_y = 0, win_w = 600, win_h = 860;  // windowed geometry to restore after fullscreen
+    bool show_help = false;
 };
+
+void start_recording(Shared& sh, Ui& ui) {
+    ui.recording = new_recording_path();
+    std::lock_guard lock(sh.mu);
+    sh.record_path = ui.recording;
+}
+
+void stop_recording(Shared& sh, Ui& ui) {
+    {
+        std::lock_guard lock(sh.mu);
+        sh.record_path.clear();
+    }
+    std::snprintf(ui.file, sizeof ui.file, "%s", ui.recording.c_str());
+    ui.status = "Saved " + ui.recording;
+    ui.recording.clear();
+}
 
 void session_ui(const Params& p, Shared& sh, Ui& ui) {
     if (sh.record_failed.exchange(false)) {
@@ -281,21 +304,11 @@ void session_ui(const Params& p, Shared& sh, Ui& ui) {
         ui.recording.clear();
     }
     if (ui.recording.empty()) {
-        if (ImGui::Button("Record")) {
-            ui.recording = new_recording_path();
-            std::lock_guard lock(sh.mu);
-            sh.record_path = ui.recording;
-        }
+        if (ImGui::Button("Record")) start_recording(sh, ui);
+        ImGui::SetItemTooltip("Start recording (R)");
     } else {
-        if (ImGui::Button("Stop recording")) {
-            {
-                std::lock_guard lock(sh.mu);
-                sh.record_path.clear();
-            }
-            std::snprintf(ui.file, sizeof ui.file, "%s", ui.recording.c_str());
-            ui.status = "Saved " + ui.recording;
-            ui.recording.clear();
-        }
+        if (ImGui::Button("Stop recording")) stop_recording(sh, ui);
+        ImGui::SetItemTooltip("Stop recording (R)");
         ImGui::SameLine();
         ImGui::Text("Recording: %.1f s", sh.record_secs.load());
     }
@@ -495,6 +508,31 @@ void no_audio_banner(bool audio_running) {
 
 void sound_tab(Params& p, const Metrics& m, bool audio_running) {
     no_audio_banner(audio_running);
+    bool mute = g_mute.load();
+    if (ImGui::Checkbox("Mute", &mute)) g_mute.store(mute);
+    ImGui::SetItemTooltip("Mute or unmute (M)");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+    if (ImGui::BeginCombo("Preset", "Choose...")) {
+        for (int i = 0; i < kPresetCount; ++i)
+            if (ImGui::Selectable(kPresets[i].name)) apply_preset(p, i);
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("Sets volumes, sources and thresholds; keeps the key");
+
+    ImGui::SeparatorText("Key");
+    int root = p.root.load();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4);
+    if (ImGui::Combo("Root", &root, kNoteNames, 12)) {
+        p.root.store(root);
+        p.drone_base_hz.store(static_cast<float>(root_hz(root, p.drone_base_hz.load())));
+    }
+    ImGui::SameLine();
+    int scale = p.scale.load();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+    if (ImGui::Combo("Scale", &scale, [](void*, int i) { return kScales[i].name; }, nullptr, kScaleCount))
+        p.scale.store(scale);
+    ImGui::TextDisabled("The drone plays the root; the core chord and the warmth voice follow the scale.");
     ImGui::SeparatorText("Tone");
     source_combo("Source##tone", p.tone_src);
     slider("Volume##tone", p.tone_vol, 0.f, 0.5f);
@@ -505,14 +543,15 @@ void sound_tab(Params& p, const Metrics& m, bool audio_running) {
     ImGui::SeparatorText("Drone");
     source_combo("Source##drone", p.drone_src);
     slider("Volume##drone", p.drone_vol, 0.f, 0.5f);
-    slider("Base Hz##drone", p.drone_base_hz, 30.f, 220.f, "%.0f Hz", ImGuiSliderFlags_Logarithmic);
+    if (slider("Base Hz##drone", p.drone_base_hz, 30.f, 220.f, "%.1f Hz", ImGuiSliderFlags_Logarithmic))
+        p.root.store(nearest_note(p.drone_base_hz.load()));
     slider("Sensitivity##drone", p.drone_gain, 1.f, 50.f, "x%.1f", ImGuiSliderFlags_Logarithmic);
     ImGui::ProgressBar(static_cast<float>(drone_level(p.drone_gain, metric(m, p.drone_src))), ImVec2(-1, 0),
                        "intensity");
 
     ImGui::SeparatorText("Core chord");
     slider("Volume##chord", p.chord_vol, 0.f, 0.5f);
-    ImGui::TextDisabled("Each CPU core (%d here) plays a pentatonic note in the drone's key, louder as it gets busier.",
+    ImGui::TextDisabled("Each CPU core (%d here) plays a note of the scale in the drone's key, louder as it gets busier.",
                         m.ncores);
 
     ImGui::SeparatorText("Percussion");
@@ -535,6 +574,7 @@ void sound_tab(Params& p, const Metrics& m, bool audio_running) {
 
     ImGui::Spacing();
     if (ImGui::Button("Reset sound settings")) reset_settings(p);
+    ImGui::SetItemTooltip("Default preset, and the key back to A major pentatonic");
 }
 
 void visualizer_tab(Vis& v) {
@@ -610,7 +650,65 @@ void visualizer_tab(Vis& v) {
     ImGui::Dummy(ImVec2(w, h));
 }
 
+// F11: GLFW switches the window to the primary monitor's mode and back.
+void toggle_fullscreen(Ui& ui) {
+    if (glfwGetWindowMonitor(ui.win)) {
+        glfwSetWindowMonitor(ui.win, nullptr, ui.win_x, ui.win_y, ui.win_w, ui.win_h, 0);
+        return;
+    }
+    GLFWmonitor* mon = glfwGetPrimaryMonitor();
+    const GLFWvidmode* mode = mon ? glfwGetVideoMode(mon) : nullptr;
+    if (!mode) return;
+    if (glfwGetPlatform() != GLFW_PLATFORM_WAYLAND) glfwGetWindowPos(ui.win, &ui.win_x, &ui.win_y);  // Wayland has none
+    glfwGetWindowSize(ui.win, &ui.win_w, &ui.win_h);
+    glfwSetWindowMonitor(ui.win, mon, 0, 0, mode->width, mode->height, mode->refreshRate);
+}
+
+constexpr const char* kShortcuts[][2] = {
+    {"M", "Mute / unmute"},       {"R", "Start / stop recording"}, {"1 - 4", "Monitor, Sound, Visualizer, Session tab"},
+    {"F11", "Fullscreen"},        {"? or F1", "This help"},
+};
+
+// Single keys, so they are off while a text field is being typed in (io.WantTextInput). Not
+// WantCaptureKeyboard: our one full-window ImGui window always has focus, so that is nearly always true.
+void shortcuts(Shared& sh, Ui& ui) {
+    const ImGuiIO& io = ImGui::GetIO();
+    if (io.WantTextInput || io.KeyCtrl || io.KeyAlt || io.KeySuper) return;
+    auto pressed = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); };
+    if (pressed(ImGuiKey_M)) g_mute.store(!g_mute.load());
+    if (pressed(ImGuiKey_R)) {
+        if (ui.recording.empty()) start_recording(sh, ui);
+        else stop_recording(sh, ui);
+    }
+    for (int t = 0; t < 4; ++t)
+        if (pressed(static_cast<ImGuiKey>(ImGuiKey_1 + t)) || pressed(static_cast<ImGuiKey>(ImGuiKey_Keypad1 + t)))
+            ui.select_tab = t;
+    if (pressed(ImGuiKey_F11)) toggle_fullscreen(ui);
+    bool help = pressed(ImGuiKey_F1);
+    for (const ImWchar c : io.InputQueueCharacters) help |= c == '?';  // the character, whatever the layout
+    if (help) ui.show_help = true;
+}
+
+void help_popup(Ui& ui) {
+    if (ui.show_help) ImGui::OpenPopup("Keyboard shortcuts");
+    ui.show_help = false;
+    if (!ImGui::BeginPopupModal("Keyboard shortcuts", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (ImGui::BeginTable("keys", 2, ImGuiTableFlags_SizingFixedFit)) {
+        for (const auto& [key, what] : kShortcuts) {
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(key);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(what);
+        }
+        ImGui::EndTable();
+    }
+    ImGui::TextDisabled("Off while typing in a text field.");
+    if (ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 void draw_ui(Params& p, Shared& sh, Ui& ui) {
+    shortcuts(sh, ui);
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);
@@ -622,27 +720,36 @@ void draw_ui(Params& p, Shared& sh, Ui& ui) {
     // --tab: select the requested tab on the first frame only, then let clicks decide.
     auto flags = [&](int tab) { return ui.select_tab == tab ? ImGuiTabItemFlags_SetSelected : 0; };
     if (ImGui::BeginTabBar("tabs")) {
-        if (ImGui::BeginTabItem("Monitor", nullptr, flags(0))) {
+        const bool open0 = ImGui::BeginTabItem("Monitor", nullptr, flags(0));
+        ImGui::SetItemTooltip("Monitor (%d); ? for all shortcuts", 1);
+        if (open0) {
             monitor_tab(p, sh, ui);
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Sound", nullptr, flags(1))) {
+        const bool open1 = ImGui::BeginTabItem("Sound", nullptr, flags(1));
+        ImGui::SetItemTooltip("Sound (%d); ? for all shortcuts", 2);
+        if (open1) {
             sound_tab(p, ui.m, ui.audio_running);
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Visualizer", nullptr, flags(2))) {
+        const bool open2 = ImGui::BeginTabItem("Visualizer", nullptr, flags(2));
+        ImGui::SetItemTooltip("Visualizer (%d); ? for all shortcuts", 3);
+        if (open2) {
             ui.fast = true;
             no_audio_banner(ui.audio_running);
             visualizer_tab(ui.vis);
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Session", nullptr, flags(3))) {
+        const bool open3 = ImGui::BeginTabItem("Session", nullptr, flags(3));
+        ImGui::SetItemTooltip("Session (%d); ? for all shortcuts", 4);
+        if (open3) {
             session_ui(p, sh, ui);
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
     }
     ui.select_tab = -1;
+    help_popup(ui);
     ImGui::End();
 }
 
@@ -935,6 +1042,7 @@ int main(int argc, char** argv) {
     std::snprintf(ui.osc_host, sizeof ui.osc_host, "%s", ui.osc.host.c_str());
     ui.osc_port = ui.osc.port;
     ui.select_tab = opt.tab;
+    ui.win = win;
     const auto shot_at = std::chrono::steady_clock::now() + std::chrono::duration<double>(opt.delay);
     int exit_code = 0;
     while (!glfwWindowShouldClose(win) && !g_quit.load()) {
