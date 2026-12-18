@@ -32,16 +32,88 @@
 #include "psi.hpp"
 #include "recording.hpp"
 #include "settings.hpp"
+#include "capture.hpp"
 #include "status.hpp"
 #include "synth.hpp"
 
 namespace {
 
+bool g_mute = false;  // --mute: render (the visualizers still see it) but send silence. Set before audio starts.
+
 void audio_callback(ma_device* dev, void* out, const void*, ma_uint32 frames) {
     auto& s = *static_cast<Synth*>(dev->pUserData);
     while (auto m = s.in.pop()) s.last = *m;  // keep the latest
     render(s, static_cast<float*>(out), frames, dev->playback.channels);
+    if (g_mute) std::fill_n(static_cast<float*>(out), frames * dev->playback.channels, 0.f);
 }
+
+// Command line. Everything is optional; with no arguments sysonify runs as usual.
+struct Options {
+    std::string screenshot;  // save the window to this PPM after `delay` seconds, then quit
+    double delay = 3.0;
+    int tab = 0;  // 0 monitor, 1 sound, 2 visualizer, 3 session
+    bool mute = false;
+    std::string follow;  // overrides the saved follow target for this run
+    bool follow_set = false;
+};
+
+constexpr const char* kTabNames[] = {"monitor", "sound", "visualizer", "session"};
+
+void usage() {
+    std::puts("usage: sysonify [--tab monitor|sound|visualizer|session] [--follow NAME|PID] [--mute]\n"
+              "                [--screenshot FILE.ppm [--delay SECONDS]]\n"
+              "  --screenshot  save the window after DELAY seconds (default 3) and quit; settings are not saved");
+}
+
+// Returns false (after printing why) on a bad command line.
+bool parse_options(int argc, char** argv, Options& o) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        auto value = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
+        if (a == "--help" || a == "-h") {
+            usage();
+            std::exit(0);
+        } else if (a == "--mute") {
+            o.mute = true;
+        } else if (a == "--screenshot" || a == "--delay" || a == "--tab" || a == "--follow") {
+            const char* v = value();
+            if (!v) {
+                std::fprintf(stderr, "sysonify: %s needs a value\n", a.c_str());
+                return false;
+            }
+            if (a == "--screenshot") {
+                o.screenshot = v;
+            } else if (a == "--follow") {
+                o.follow = v;
+                o.follow_set = true;
+            } else if (a == "--delay") {
+                char* end = nullptr;
+                o.delay = std::strtod(v, &end);
+                if (*end || !(o.delay >= 0 && o.delay < 3600)) {
+                    std::fprintf(stderr, "sysonify: --delay wants seconds, got '%s'\n", v);
+                    return false;
+                }
+            } else {
+                const auto it = std::find(std::begin(kTabNames), std::end(kTabNames), std::string(v));
+                if (it == std::end(kTabNames)) {
+                    std::fprintf(stderr, "sysonify: unknown tab '%s'\n", v);
+                    return false;
+                }
+                o.tab = static_cast<int>(it - std::begin(kTabNames));
+            }
+        } else {
+            std::fprintf(stderr, "sysonify: unknown option '%s'\n", a.c_str());
+            usage();
+            return false;
+        }
+    }
+    return true;
+}
+
+// One colour per signal, used for its graph everywhere.
+constexpr ImU32 kColCpu = IM_COL32(255, 140, 60, 255), kColMem = IM_COL32(190, 110, 255, 255),
+                kColCtxt = IM_COL32(90, 200, 255, 255), kColFaults = IM_COL32(255, 215, 80, 255),
+                kColDisk = IM_COL32(255, 90, 90, 255), kColTree = IM_COL32(110, 230, 150, 255);
 
 // Fixed-length history for the plots; ImGui reads it as a circular buffer via values_offset.
 struct History {
@@ -52,13 +124,17 @@ struct History {
         v[next] = x;
         next = (next + 1) % kLen;
     }
-    void plot(const char* label, const char* overlay) const {
+    void plot(const char* label, const char* overlay, ImU32 color) const {
+        ImGui::PushStyleColor(ImGuiCol_PlotLines, color);
         ImGui::PlotLines(label, v.data(), kLen, next, overlay, 0.f, 1.f, ImVec2(-1, 60));
+        ImGui::PopStyleColor();
     }
     // For rates with no natural maximum: scale to the largest value currently on screen.
-    void plot_auto(const char* label, const char* overlay) const {
+    void plot_auto(const char* label, const char* overlay, ImU32 color) const {
         const float hi = std::max(1.f, *std::max_element(v.begin(), v.end()));
+        ImGui::PushStyleColor(ImGuiCol_PlotLines, color);
         ImGui::PlotLines(label, v.data(), kLen, next, overlay, 0.f, hi * 1.1f, ImVec2(-1, 45));
+        ImGui::PopStyleColor();
     }
 };
 
@@ -133,6 +209,7 @@ struct Ui {
     History cpu_h, mem_h, tree_cpu_h, tree_mem_h, ctxt_h, faults_h, disk_h;
     Vis vis;
     bool fast = false;  // the visualizer tab is open: redraw at ~30 fps instead of 10
+    int select_tab = -1;  // tab to force on the next frame (from --tab), -1 = none
     unsigned seen = 0;
     char follow[64] = "";
 
@@ -240,19 +317,19 @@ void monitor_tab(Shared& sh, Ui& ui) {
     char overlay[96];
     ImGui::SeparatorText("Machine");
     std::snprintf(overlay, sizeof overlay, "CPU %.1f%%", m.cpu * 100.0);
-    ui.cpu_h.plot("##cpu", overlay);
+    ui.cpu_h.plot("##cpu", overlay, kColCpu);
     if (sh.psi_ok) {
         std::snprintf(overlay, sizeof overlay, "Memory stall %.1f%%", m.mem * 100.0);
-        ui.mem_h.plot("##mem", overlay);
+        ui.mem_h.plot("##mem", overlay, kColMem);
     } else {
         ImGui::TextDisabled("Memory stall: /proc/pressure/memory unavailable");
     }
     std::snprintf(overlay, sizeof overlay, "Context switches %.0f/s", m.ctxt);
-    ui.ctxt_h.plot_auto("##ctxt", overlay);
+    ui.ctxt_h.plot_auto("##ctxt", overlay, kColCtxt);
     std::snprintf(overlay, sizeof overlay, "Page faults %.0f/s", m.faults);
-    ui.faults_h.plot_auto("##faults", overlay);
+    ui.faults_h.plot_auto("##faults", overlay, kColFaults);
     std::snprintf(overlay, sizeof overlay, "Disk %.0f KB/s", m.sectors / 2.0);
-    ui.disk_h.plot_auto("##disk", overlay);
+    ui.disk_h.plot_auto("##disk", overlay, kColDisk);
 
     ImGui::SeparatorText("Follow a process tree");
     if (ImGui::InputTextWithHint("##follow", "process name (e.g. ninja) or PID", ui.follow, sizeof ui.follow)) {
@@ -265,9 +342,9 @@ void monitor_tab(Shared& sh, Ui& ui) {
     else if (n == 0) ImGui::TextDisabled("No matching process running; waiting for one to start.");
     else ImGui::Text("%d process%s", n, n == 1 ? "" : "es");
     std::snprintf(overlay, sizeof overlay, "Followed CPU %.1f%% of machine", m.tree_cpu * 100.0);
-    ui.tree_cpu_h.plot("##tcpu", overlay);
+    ui.tree_cpu_h.plot("##tcpu", overlay, kColTree);
     std::snprintf(overlay, sizeof overlay, "Followed RAM %.1f%%", m.tree_mem * 100.0);
-    ui.tree_mem_h.plot("##tmem", overlay);
+    ui.tree_mem_h.plot("##tmem", overlay, kColTree);
 
     std::vector<TopProc> top;
     {
@@ -371,13 +448,17 @@ void visualizer_tab(Vis& v) {
             start = i;
             break;
         }
+    ImGui::PushStyleColor(ImGuiCol_PlotLines, IM_COL32(110, 230, 150, 255));
     ImGui::PlotLines("##scope", v.samples.data() + start, kShow, 0, nullptr, -1.f, 1.f, ImVec2(-1, 110));
+    ImGui::PopStyleColor();
 
     // Spectrum bars, log frequency, kFloorDb..0 dB.
     ImGui::SeparatorText("Spectrum (30 Hz - 12 kHz)");
     std::vector<float> lvl(Vis::kBands);
     for (int b = 0; b < Vis::kBands; ++b) lvl[b] = std::clamp(1.f - v.bands[b] / Vis::kFloorDb, 0.f, 1.f);
+    ImGui::PushStyleColor(ImGuiCol_PlotHistogram, IM_COL32(255, 140, 60, 255));
     ImGui::PlotHistogram("##spec", lvl.data(), Vis::kBands, 0, nullptr, 0.f, 1.f, ImVec2(-1, 110));
+    ImGui::PopStyleColor();
 
     // Spectrogram: time left to right (newest on the right), frequency bottom to top.
     ImGui::SeparatorText("Spectrogram (last 12 s)");
@@ -404,27 +485,85 @@ void draw_ui(Params& p, Shared& sh, Ui& ui) {
                      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);  // keeps the scrollbar
 
     ui.fast = false;
+    // --tab: select the requested tab on the first frame only, then let clicks decide.
+    auto flags = [&](int tab) { return ui.select_tab == tab ? ImGuiTabItemFlags_SetSelected : 0; };
     if (ImGui::BeginTabBar("tabs")) {
-        if (ImGui::BeginTabItem("Monitor")) {
+        if (ImGui::BeginTabItem("Monitor", nullptr, flags(0))) {
             monitor_tab(sh, ui);
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Sound")) {
+        if (ImGui::BeginTabItem("Sound", nullptr, flags(1))) {
             sound_tab(p, ui.m);
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Visualizer")) {
+        if (ImGui::BeginTabItem("Visualizer", nullptr, flags(2))) {
             ui.fast = true;
             visualizer_tab(ui.vis);
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Session")) {
+        if (ImGui::BeginTabItem("Session", nullptr, flags(3))) {
             session_ui(p, sh, ui);
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
     }
+    ui.select_tab = -1;
     ImGui::End();
+}
+
+// Dark theme with the spectrogram's purple/orange as accents, rounded controls, and a real UI font
+// when one is installed (ImGui's built-in bitmap font otherwise).
+void apply_theme() {
+    ImGuiStyle& st = ImGui::GetStyle();
+    ImGui::StyleColorsDark(&st);
+    st.WindowPadding = ImVec2(12, 10);
+    st.FramePadding = ImVec2(8, 4);
+    st.ItemSpacing = ImVec2(8, 6);
+    st.FrameRounding = st.GrabRounding = st.TabRounding = st.ChildRounding = st.PopupRounding = 5.f;
+    st.WindowRounding = 0.f;
+    st.GrabMinSize = 12.f;
+    st.SeparatorTextBorderSize = 2.f;
+
+    ImVec4* c = st.Colors;
+    const ImVec4 bg(0.07f, 0.07f, 0.10f, 1.f), panel(0.12f, 0.11f, 0.17f, 1.f);
+    const ImVec4 purple(0.45f, 0.20f, 0.65f, 1.f), purple_hi(0.58f, 0.30f, 0.80f, 1.f);
+    const ImVec4 orange(1.f, 0.55f, 0.24f, 1.f);
+    c[ImGuiCol_WindowBg] = bg;
+    c[ImGuiCol_FrameBg] = panel;
+    c[ImGuiCol_FrameBgHovered] = ImVec4(0.18f, 0.15f, 0.25f, 1.f);
+    c[ImGuiCol_FrameBgActive] = ImVec4(0.22f, 0.17f, 0.31f, 1.f);
+    c[ImGuiCol_Tab] = panel;
+    c[ImGuiCol_TabHovered] = purple_hi;
+    c[ImGuiCol_TabSelected] = purple;
+    c[ImGuiCol_TabSelectedOverline] = orange;
+    c[ImGuiCol_Button] = purple;
+    c[ImGuiCol_ButtonHovered] = purple_hi;
+    c[ImGuiCol_ButtonActive] = orange;
+    c[ImGuiCol_SliderGrab] = orange;
+    c[ImGuiCol_SliderGrabActive] = ImVec4(1.f, 0.75f, 0.4f, 1.f);
+    c[ImGuiCol_CheckMark] = orange;
+    c[ImGuiCol_Header] = purple;
+    c[ImGuiCol_HeaderHovered] = purple_hi;
+    c[ImGuiCol_Separator] = ImVec4(0.30f, 0.22f, 0.42f, 1.f);
+    c[ImGuiCol_PlotHistogram] = orange;
+    c[ImGuiCol_TableRowBgAlt] = ImVec4(1.f, 1.f, 1.f, 0.03f);
+    c[ImGuiCol_Text] = ImVec4(0.92f, 0.90f, 0.96f, 1.f);
+    c[ImGuiCol_TextDisabled] = ImVec4(0.55f, 0.52f, 0.62f, 1.f);
+
+    // Common locations across distros; the first that exists wins.
+    static constexpr const char* fonts[] = {
+        "/usr/share/fonts/truetype/NotoSans-Regular.ttf",           // openSUSE
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",               // Arch
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",      // Debian/Ubuntu
+        "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",        // Fedora
+        "/usr/share/fonts/truetype/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+    };
+    for (const char* f : fonts) {
+        std::error_code ec;
+        if (std::filesystem::exists(f, ec) && ImGui::GetIO().Fonts->AddFontFromFileTTF(f, 16.f)) break;
+    }
 }
 
 // Ctrl+C / kill: leave the main loop so recordings close and settings save. Only sets a flag
@@ -435,7 +574,10 @@ extern "C" void on_signal(int) { g_quit.store(true); }
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    Options opt;
+    if (!parse_options(argc, argv, opt)) return 2;
+    g_mute = opt.mute;
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
 
@@ -465,7 +607,7 @@ int main() {
     }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
-    GLFWwindow* win = glfwCreateWindow(560, 860, "sysonify", nullptr, nullptr);
+    GLFWwindow* win = glfwCreateWindow(600, 860, "sysonify", nullptr, nullptr);
     if (!win) {
         std::fprintf(stderr, "sysonify: could not create a window\n");
         glfwTerminate();
@@ -478,7 +620,7 @@ int main() {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
-    ImGui::StyleColorsDark();
+    apply_theme();
     ImGui_ImplGlfw_InitForOpenGL(win, true);
     ImGui_ImplOpenGL3_Init("#version 130");
 
@@ -491,6 +633,7 @@ int main() {
     Shared sh;
     const std::string settings_file = settings_path();
     load_settings(params, sh.follow, settings_file);
+    if (opt.follow_set) sh.follow = opt.follow;
     std::atomic<bool> running{true};
     // Live numbers in the terminal too, but only on a terminal: piped or logged output stays clean.
     const bool tty = isatty(STDOUT_FILENO);
@@ -606,6 +749,9 @@ int main() {
     ui.vis.hits = &synth.hits;
     ui.vis.sample_rate = static_cast<float>(synth.sample_rate);
     std::snprintf(ui.follow, sizeof ui.follow, "%s", sh.follow.c_str());
+    ui.select_tab = opt.tab;
+    const auto shot_at = std::chrono::steady_clock::now() + std::chrono::duration<double>(opt.delay);
+    int exit_code = 0;
     while (!glfwWindowShouldClose(win) && !g_quit.load()) {
         // Redraw on input, or every 100 ms to show new samples (~30 fps while the visualizer is open).
         // Polling at vsync burned CPU for nothing.
@@ -635,13 +781,27 @@ int main() {
         glClearColor(0.08f, 0.08f, 0.1f, 1.f);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+        // --screenshot: read the finished frame before it is swapped away, then quit.
+        if (!opt.screenshot.empty() && std::chrono::steady_clock::now() >= shot_at) {
+            std::vector<std::uint8_t> rgb(static_cast<std::size_t>(w) * h * 3);
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+            if (write_ppm(opt.screenshot, w, h, rgb)) {
+                std::fprintf(stderr, "sysonify: saved %dx%d screenshot to %s\n", w, h, opt.screenshot.c_str());
+            } else {
+                std::fprintf(stderr, "sysonify: could not write %s\n", opt.screenshot.c_str());
+                exit_code = 1;
+            }
+            g_quit = true;
+        }
         glfwSwapBuffers(win);
     }
 
     running = false;
     sampler.join();  // closes and flushes an open recording
     if (tty) std::printf("\n");
-    if (!save_settings(params, ui.follow, settings_file))
+    if (opt.screenshot.empty() && !save_settings(params, ui.follow, settings_file))
         std::fprintf(stderr, "sysonify: could not save settings to %s\n", settings_file.c_str());
     if (ui.export_thread.joinable()) ui.export_thread.join();  // it reads `params`, so finish first
     ma_device_uninit(&dev);  // stop audio before tearing down anything it could touch
@@ -650,4 +810,5 @@ int main() {
     ImGui::DestroyContext();
     glfwDestroyWindow(win);
     glfwTerminate();
+    return exit_code;
 }

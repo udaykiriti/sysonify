@@ -1,0 +1,88 @@
+# Architecture
+
+sysonify runs three long-lived threads, plus one for a WAV export when one is running. The design rule is
+simple: **the audio thread never waits**. It takes no locks, allocates no memory, and does no I/O, so a slow
+`/proc` read or a busy GUI can never cause a click or a dropout.
+
+```mermaid
+flowchart LR
+    subgraph kernel["Linux"]
+        P1["/proc/stat<br/>/proc/vmstat<br/>/proc/diskstats"]
+        P2["/proc/pressure/memory"]
+        P3["/proc/#lt;pid#gt;/stat"]
+    end
+
+    subgraph sampler["Sampler thread · every 100 ms"]
+        S["read metrics<br/>follow process tree<br/>record / replay CSV"]
+    end
+
+    subgraph audio["Audio thread · miniaudio callback"]
+        A["render(): tone, drone, drums<br/>pan + soft clip"]
+    end
+
+    subgraph gui["GUI thread · 10–30 fps"]
+        G["ImGui tabs<br/>graphs, FFT, spectrogram"]
+    end
+
+    P1 & P2 & P3 --> S
+    S -- "SpscRing#lt;Metrics#gt;<br/>lock-free" --> A
+    S -- "atomics + mutex<br/>(latest values, top list)" --> G
+    G -- "Params<br/>atomic floats" --> A
+    A -- "ScopeTap<br/>atomic sample ring" --> G
+    A --> OUT(("🔊"))
+```
+
+## How data moves between threads
+
+| From → To | Carrier | Why this one |
+|---|---|---|
+| Sampler → Audio | `SpscRing<Metrics, 64>` (`spsc_ring.hpp`) | Lock-free, fixed size. The audio thread drains it and keeps only the latest sample. If it is full, the sampler drops a sample, and the next one replaces it anyway. |
+| GUI → Audio | `Params`: one `std::atomic<float>` per slider (`mapping.hpp`) | Read once per callback with relaxed loads. Lock-free on every platform, checked by `static_assert`. |
+| Audio → GUI | `ScopeTap`: 8192 atomic floats + write index (`scope.hpp`) | The GUI copies the latest 4096 samples for the waveform and FFT. A copy that overlaps a write shows a mix of old and new samples for one frame, which is harmless in a plot. |
+| Audio → GUI | `HitCounters`: atomic counters | A drum light flashes when its counter changes. |
+| Sampler ↔ GUI | `Shared`: atomics for the numbers, a mutex for strings and lists | The sampler isn't real-time, so a mutex is fine there. |
+
+Sampling runs on its own thread rather than in the GUI loop. On Wayland, `glfwSwapBuffers` can block while
+the window is hidden, and the sound has to keep following the machine anyway.
+
+## The synth (`synth.hpp`)
+
+`render(Synth&, float* out, frames, channels)` is the whole engine. Live playback (the miniaudio callback)
+and offline **Export WAV** both call it, so an export sounds exactly like what you heard.
+
+- **Tone:** a sine wave. Pitch is `base × 2^(octaves × value)`, gliding over 50 ms so changes never click.
+- **Drone:** a root, a detuned copy of it and a fifth. Intensity is `√(clamp(value × gain))`, swelling over
+  300 ms. The detuning widens as pressure rises.
+- **Drums:** Poisson-triggered. Each sample fires with probability `hits_per_sec / sample_rate`, so hits
+  arrive at irregular moments like real events, not on a grid. A random-number generator that never
+  allocates provides the noise and the timing.
+  `hits_per_sec = min(25, 4 × log2(rate / threshold))` above the threshold.
+- **Mix:** the hi-hat is panned right and the tick left, using a balance law so the centre stays at full
+  level. Each channel is then soft-clipped with `tanh`.
+
+## Following a process tree (`proctree.hpp`)
+
+Each tick reads `/proc/<pid>/stat` only for processes already in the tree and for PIDs it hasn't seen
+before. A full rescan runs once a second. This is safe because a process outside the tree can't become
+a descendant later: when a parent dies, its children move up the tree, never down. The one exception is
+a process that later `exec`s into the followed name, which the once-a-second rescan catches. That brings
+a sample down from ~4 ms to ~1 ms. The test suite checks the exec case and the one-second limit.
+
+CPU is measured as the difference in `utime + stime` between samples. A process that has just joined
+the tree only gets its CPU counted from its second sample, because its earlier cached reading is out of
+date. The top-processes table uses 1-second windows, because at 100 ms one clock tick is already 10% of a
+core.
+
+## Files sysonify writes
+
+| What | Where | Safety |
+|---|---|---|
+| Settings | `$XDG_CONFIG_HOME/sysonify/settings.ini` | Written to a temp file and then renamed over the old one, so a crash can't leave half a file. Every value is checked on load: out-of-range values are clamped, and NaN, junk or unknown keys are ignored. |
+| Recordings | `~/sysonify-recordings/session-*.csv` | A unique name every time, flushed every second, closed cleanly on Ctrl+C. A bad file is rejected with the number of the first bad line instead of being half-loaded. |
+| WAV exports | next to the CSV | Never overwrites: adds `-1`, `-2`, … to the name. |
+
+## Tests
+
+Each module has a self-checking program in `tests/` that keeps its asserts in release builds. `ctest` runs
+them all. Several use the real system: following a forked busy child, an `exec` into a new name, sampling
+live `/proc` counters, and the spectrum of real synth output peaking at the expected pitch.

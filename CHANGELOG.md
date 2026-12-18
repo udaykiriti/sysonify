@@ -55,3 +55,9 @@ Hi-hat panned right, tick left, kick centred; "Stereo width" slider (saved; 0 = 
 Balance pan law keeps centred voices at their old loudness. Mono and surround devices get the L/R mix;
 visualizers read the mix. Tests: pan law, direction (hat louder right, tick louder left), width 0 identical
 channels, 1- and 4-channel output.
+
+## 15. README, architecture doc, screenshots, new look
+README with screenshots captured while following a real `ninja -j4` build, and `docs/ARCHITECTURE.md`
+with a thread diagram. New theme: purple/orange accents, a colour per signal, rounded controls, Noto Sans or
+DejaVu Sans when installed. Command line: `--tab`, `--follow`, `--mute`, `--screenshot FILE.ppm --delay S`
+(screenshots never save settings); `--help` exits 0, bad options exit 2. Test: `capture_test`.
