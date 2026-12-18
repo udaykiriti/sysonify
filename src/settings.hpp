@@ -40,6 +40,14 @@ inline constexpr std::pair<const char*, std::atomic<int> Params::*> kSourceSetti
     {"drone_src", &Params::drone_src},
 };
 
+// OSC output target (osc.hpp). Off by default: sysonify sends nothing unless asked.
+struct OscSettings {
+    bool enabled = false;
+    std::string host = "127.0.0.1";
+    int port = 57120;  // SuperCollider's sclang
+    bool operator==(const OscSettings&) const = default;
+};
+
 inline void reset_settings(Params& p) {
     const Params def;
     for (const auto& s : kFloatSettings) (p.*s.field).store((def.*s.field).load());
@@ -54,7 +62,7 @@ inline std::string settings_path() {
 }
 
 // Apply what the file holds; anything missing, unknown, malformed or non-finite keeps its current value.
-inline void load_settings(Params& p, std::string& follow, std::istream& in) {
+inline void load_settings(Params& p, std::string& follow, std::istream& in, OscSettings* osc = nullptr) {
     std::string line;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -66,6 +74,10 @@ inline void load_settings(Params& p, std::string& follow, std::istream& in) {
             follow = val.substr(0, 63);  // the GUI's follow box holds 63 chars
             continue;
         }
+        if (key == "osc_host") {
+            if (osc && !val.empty()) osc->host = val.substr(0, 255);  // the GUI's host box holds 255 chars
+            continue;
+        }
         char* end = nullptr;
         const double v = std::strtod(val.c_str(), &end);
         if (val.empty() || *end != '\0' || !std::isfinite(v)) continue;
@@ -73,15 +85,17 @@ inline void load_settings(Params& p, std::string& follow, std::istream& in) {
             if (key == s.key) (p.*s.field).store(std::clamp(static_cast<float>(v), s.lo, s.hi));
         for (const auto& [k, field] : kSourceSettings)
             if (key == k && v >= 0 && v < static_cast<double>(kSrcCount) && v == std::floor(v)) (p.*field).store(static_cast<int>(v));
+        if (osc && key == "osc_port" && v >= 1 && v <= 65535 && v == std::floor(v)) osc->port = static_cast<int>(v);
+        if (osc && key == "osc_enabled" && (v == 0 || v == 1)) osc->enabled = v == 1;
     }
 }
 
-inline void load_settings(Params& p, std::string& follow, const std::string& path) {
+inline void load_settings(Params& p, std::string& follow, const std::string& path, OscSettings* osc = nullptr) {
     std::ifstream f(path);
-    if (f) load_settings(p, follow, f);
+    if (f) load_settings(p, follow, f, osc);
 }
 
-inline void save_settings(const Params& p, const std::string& follow, std::ostream& out) {
+inline void save_settings(const Params& p, const std::string& follow, std::ostream& out, const OscSettings& osc = {}) {
     out << "# sysonify settings; written on exit\n";
     for (const auto& s : kFloatSettings) {
         char buf[32];  // shortest text that reads back as the same float: 0.2, not 0.200000003
@@ -90,18 +104,20 @@ inline void save_settings(const Params& p, const std::string& follow, std::ostre
     }
     for (const auto& [key, field] : kSourceSettings) out << key << '=' << (p.*field).load() << '\n';
     out << "follow=" << follow << '\n';
+    out << "osc_enabled=" << osc.enabled << "\nosc_host=" << osc.host << "\nosc_port=" << osc.port << '\n';
 }
 
 // Write to a temp file and rename over the old one, so a crash mid-write never leaves half a file.
 // Returns false if it could not be written.
-inline bool save_settings(const Params& p, const std::string& follow, const std::string& path) {
+inline bool save_settings(const Params& p, const std::string& follow, const std::string& path,
+                          const OscSettings& osc = {}) {
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
     const std::string tmp = path + ".tmp";
     {
         std::ofstream f(tmp);
         if (!f) return false;
-        save_settings(p, follow, f);
+        save_settings(p, follow, f, osc);
         if (!f.flush()) return false;
     }
     std::filesystem::rename(tmp, path, ec);

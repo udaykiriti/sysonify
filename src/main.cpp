@@ -28,6 +28,7 @@
 #include "imgui_impl_opengl3.h"
 #include "mapping.hpp"
 #include "miniaudio.h"
+#include "osc.hpp"
 #include "proctree.hpp"
 #include "psi.hpp"
 #include "recording.hpp"
@@ -63,13 +64,16 @@ struct Options {
     bool mute = false;
     std::string follow;  // overrides the saved follow target for this run
     bool follow_set = false;
+    std::string osc_host;  // --osc: send OSC to this target for this run (not saved); port 0 = not given
+    int osc_port = 0;
 };
 
 constexpr const char* kTabNames[] = {"monitor", "sound", "visualizer", "session"};
 
 void usage() {
     std::puts("usage: sysonify [--tab monitor|sound|visualizer|session] [--follow NAME|PID] [--mute] [--version]\n"
-              "                [--screenshot FILE.ppm [--delay SECONDS]]\n"
+              "                [--osc HOST:PORT] [--screenshot FILE.ppm [--delay SECONDS]]\n"
+              "  --osc         send metrics as OSC over UDP to HOST:PORT for this run (e.g. 127.0.0.1:57120)\n"
               "  --screenshot  save the window after DELAY seconds (default 3) and quit; settings are not saved");
 }
 
@@ -86,7 +90,7 @@ bool parse_options(int argc, char** argv, Options& o) {
             std::exit(0);
         } else if (a == "--mute") {
             o.mute = true;
-        } else if (a == "--screenshot" || a == "--delay" || a == "--tab" || a == "--follow") {
+        } else if (a == "--screenshot" || a == "--delay" || a == "--tab" || a == "--follow" || a == "--osc") {
             const char* v = value();
             if (!v) {
                 std::fprintf(stderr, "sysonify: %s needs a value\n", a.c_str());
@@ -97,6 +101,11 @@ bool parse_options(int argc, char** argv, Options& o) {
             } else if (a == "--follow") {
                 o.follow = v;
                 o.follow_set = true;
+            } else if (a == "--osc") {
+                if (!parse_host_port(v, o.osc_host, o.osc_port)) {
+                    std::fprintf(stderr, "sysonify: --osc wants HOST:PORT with PORT 1-65535, got '%s'\n", v);
+                    return false;
+                }
             } else if (a == "--delay") {
                 char* end = nullptr;
                 o.delay = std::strtod(v, &end);
@@ -185,12 +194,15 @@ struct Shared {
     std::atomic<bool> record_failed{false};
     std::atomic<float> record_secs{0};
     std::atomic<int> replay_pos{0}, replay_len{0};
+    std::atomic<unsigned> osc_sent{0}, osc_errors{0};
 
     std::mutex mu;  // guards the fields below; the sampler is not real-time, so a mutex is fine
     std::string follow;       // process name or PID to follow; empty = off
     std::string record_path;  // non-empty = append each sample to this CSV
     std::shared_ptr<const std::vector<Metrics>> replay;  // non-null = play this instead of live metrics
     std::vector<TopProc> top;                            // busiest processes in the followed tree
+    OscSettings osc;                                     // OSC output target, set by the GUI
+    std::string osc_error;                               // last OSC failure, from the sampler
 };
 
 // Visualizer state, GUI thread only.
@@ -245,6 +257,9 @@ struct Ui {
     bool audio_running = true;
     unsigned seen = 0;
     char follow[64] = "";
+    OscSettings osc;  // what the OSC controls show; copied to Shared when edited
+    char osc_host[256] = "";
+    int osc_port = 0;
 
     std::string recording;  // path being recorded, empty = not recording
     char file[512] = "";    // recording to replay or export
@@ -331,6 +346,32 @@ void session_ui(const Params& p, Shared& sh, Ui& ui) {
     }
 
     if (!ui.status.empty()) ImGui::TextWrapped("%s", ui.status.c_str());
+
+    // Host and port apply when the field loses focus, so a half-typed name is never looked up.
+    ImGui::SeparatorText("OSC output");
+    bool changed = ImGui::Checkbox("Send metrics over OSC (UDP)", &ui.osc.enabled);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    ImGui::InputTextWithHint("Host", "127.0.0.1", ui.osc_host, sizeof ui.osc_host);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        ui.osc.host = ui.osc_host;
+        changed = true;
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+    ImGui::InputInt("Port", &ui.osc_port, 0);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        ui.osc_port = ui.osc.port = std::clamp(ui.osc_port, 1, 65535);
+        changed = true;
+    }
+    std::string err;
+    {
+        std::lock_guard lock(sh.mu);
+        if (changed) sh.osc = ui.osc;
+        err = sh.osc_error;
+    }
+    ImGui::Text("Sent %u messages, %u errors", sh.osc_sent.load(), sh.osc_errors.load());
+    if (!err.empty()) ImGui::TextWrapped("Last error: %s", err.c_str());
+    ImGui::TextDisabled("/sysonify/cpu mem tree/cpu tree/mem (%%), ctxt faults (/s), disk (KB/s), cores (i n, f %% each)");
 }
 
 // Colormap for the spectrogram: black -> purple -> orange -> pale yellow as t goes 0..1.
@@ -717,8 +758,10 @@ int main(int argc, char** argv) {
     // hidden, and the sound must keep following the machine regardless.
     Shared sh;
     const std::string settings_file = settings_path();
-    load_settings(params, sh.follow, settings_file);
+    OscSettings saved_osc;
+    load_settings(params, sh.follow, settings_file, &saved_osc);
     if (opt.follow_set) sh.follow = opt.follow;
+    sh.osc = opt.osc_port ? OscSettings{true, opt.osc_host, opt.osc_port} : saved_osc;
     std::atomic<bool> running{true};
     // Live numbers in the terminal too, but only on a terminal: piped or logged output stays clean.
     const bool tty = isatty(STDOUT_FILENO);
@@ -732,6 +775,10 @@ int main(int argc, char** argv) {
         std::size_t rec_rows = 0;
         std::shared_ptr<const std::vector<Metrics>> replay;
         std::size_t replay_pos = 0;
+        OscSender osc;
+        OscStats osc_st;
+        std::string osc_host;  // target the socket was opened for; port 0 = none
+        int osc_port = 0;
         while (running.load()) {
             Metrics s;
             cpu.sample(s);
@@ -740,8 +787,11 @@ int main(int argc, char** argv) {
 
             std::string follow, want_rec;
             std::shared_ptr<const std::vector<Metrics>> want_replay;
+            OscSettings want_osc;
             {
                 std::lock_guard lock(sh.mu);
+                want_osc = sh.osc;
+                sh.osc_error = osc_st.last_error;
                 follow = sh.follow;
                 want_rec = sh.record_path;
                 want_replay = sh.replay;
@@ -796,6 +846,22 @@ int main(int argc, char** argv) {
             }
 
             synth.in.push(s);  // if full, drop: the next sample supersedes it
+
+            // OSC: resolve only when the target changes (or output is switched back on), never per sample.
+            if (!want_osc.enabled) {
+                osc.close();
+                osc_port = 0;
+            } else if (want_osc.host != osc_host || want_osc.port != osc_port) {
+                osc_host = want_osc.host;
+                osc_port = want_osc.port;
+                if (auto e = osc.open(osc_host, osc_port); !e.empty()) {
+                    ++osc_st.errors;
+                    osc_st.last_error = std::move(e);
+                }
+            }
+            if (osc.is_open()) osc_send_metrics(osc, s, !follow.empty(), osc_st);
+            sh.osc_sent = osc_st.sent;
+            sh.osc_errors = osc_st.errors;
             sh.cpu = s.cpu;
             sh.mem = s.mem;
             sh.tree_cpu = s.tree_cpu;
@@ -839,6 +905,9 @@ int main(int argc, char** argv) {
     ui.vis.sample_rate = static_cast<float>(synth.sample_rate);
     ui.audio_running = audio_running;
     std::snprintf(ui.follow, sizeof ui.follow, "%s", sh.follow.c_str());
+    ui.osc = sh.osc;
+    std::snprintf(ui.osc_host, sizeof ui.osc_host, "%s", ui.osc.host.c_str());
+    ui.osc_port = ui.osc.port;
     ui.select_tab = opt.tab;
     const auto shot_at = std::chrono::steady_clock::now() + std::chrono::duration<double>(opt.delay);
     int exit_code = 0;
@@ -895,7 +964,8 @@ int main(int argc, char** argv) {
     running = false;
     sampler.join();  // closes and flushes an open recording
     if (tty) std::printf("\n");
-    if (opt.screenshot.empty() && !save_settings(params, ui.follow, settings_file))
+    // An --osc target is for this run only: keep the saved one.
+    if (opt.screenshot.empty() && !save_settings(params, ui.follow, settings_file, opt.osc_port ? saved_osc : ui.osc))
         std::fprintf(stderr, "sysonify: could not save settings to %s\n", settings_file.c_str());
     if (ui.export_thread.joinable()) ui.export_thread.join();  // it reads `params`, so finish first
     close_audio();  // stop audio before tearing down anything it could touch

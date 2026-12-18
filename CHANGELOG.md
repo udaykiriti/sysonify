@@ -125,3 +125,10 @@ with the phase re-read each block, so they never drift; matching the old `std::s
 (`oscillator_test`). Glides toward silence are flushed to 0, fixing a ~5x slowdown from subnormal numbers that
 set in minutes after a busy machine went idle. Worst case: ~15x -> ~67-92x realtime on this laptop.
 Work done by a parallel agent; reviewed and merged here.
+
+## 26. OSC output
+New `src/osc.hpp`: an OSC 1.0 encoder (byte-exact against the spec's example) and a non-blocking IPv4 UDP sender.
+The sampler thread sends cpu, mem, ctxt, faults, disk, tree cpu/mem and per-core loads every 100 ms. Session tab
+section (enable, host, port, sent/error counts, last error), saved settings, `--osc HOST:PORT` for one run (not
+saved), man page and `--help` updated. Off by default. Test: `osc_test` (encoding, padding, loopback, refused port).
+Work done by a parallel agent; reviewed and merged here.

@@ -92,6 +92,14 @@ the tree only gets its CPU counted from its second sample, because its earlier c
 date. The top-processes table uses 1-second windows, because at 100 ms one clock tick is already 10% of a
 core.
 
+## OSC output (`osc.hpp`)
+
+Off by default. When on, the **sampler thread** encodes each sample as OSC 1.0 messages (one UDP datagram
+each, no bundles) into a stack buffer and sends them on a connected, non-blocking IPv4 socket. The target is
+resolved with `getaddrinfo` only when the GUI changes host or port (they apply when the field loses focus),
+never per sample and never on the audio thread. A failed send (e.g. `ECONNREFUSED` when nothing listens) is
+counted and shown on the Session tab, never printed or thrown. Addresses and units are in `sysonify(1)`.
+
 ## Files sysonify writes
 
 | What | Where | Safety |

@@ -6,6 +6,7 @@ sysonify \- hear your machine: system activity as sound
 [\fB\-\-follow\fR \fINAME\fR|\fIPID\fR]
 [\fB\-\-tab\fR \fBmonitor\fR|\fBsound\fR|\fBvisualizer\fR|\fBsession\fR]
 [\fB\-\-mute\fR]
+[\fB\-\-osc\fR \fIHOST\fR:\fIPORT\fR]
 [\fB\-\-screenshot\fR \fIFILE.ppm\fR [\fB\-\-delay\fR \fISECONDS\fR]]
 .br
 .B sysonify
@@ -19,7 +20,7 @@ Any sound can instead follow one process tree, such as a build, by name or PID.
 .PP
 The window has four tabs: \fBMonitor\fR (graphs and a top-processes table),
 \fBSound\fR (what drives each voice and how loud it is), \fBVisualizer\fR (waveform,
-spectrum, spectrogram) and \fBSession\fR (record, replay, export WAV).
+spectrum, spectrogram) and \fBSession\fR (record, replay, export WAV, OSC output).
 When run from a terminal, a one-line status of the live numbers is printed.
 .SH OPTIONS
 .TP
@@ -33,6 +34,10 @@ Open on \fBmonitor\fR, \fBsound\fR, \fBvisualizer\fR or \fBsession\fR.
 .B \-\-mute
 Render the sound for the visualizers but play silence.
 .TP
+.BR \-\-osc " " \fIHOST\fR:\fIPORT\fR
+Send the metrics as OSC 1.0 messages over UDP (IPv4) to \fIHOST\fR:\fIPORT\fR every 100 ms,
+for this run only (the target saved from the Session tab is kept). See \fBOSC\fR.
+.TP
 .BR \-\-screenshot " " \fIFILE.ppm\fR
 Save the window as a binary PPM image after \fB\-\-delay\fR seconds (default 3) and quit.
 Settings are not saved in this mode.
@@ -42,10 +47,20 @@ Print usage and exit.
 .TP
 .BR \-V ", " \-\-version
 Print the version and exit.
+.SH OSC
+When OSC output is on (Session tab, off by default, or \fB\-\-osc\fR), each sample sends one
+datagram per message, each with float arguments:
+\fB/sysonify/cpu\fR, \fB/sysonify/mem\fR (memory stall) in percent 0\-100;
+\fB/sysonify/ctxt\fR and \fB/sysonify/faults\fR per second;
+\fB/sysonify/disk\fR in KB/s;
+\fB/sysonify/tree/cpu\fR and \fB/sysonify/tree/mem\fR in percent, only while following a process tree;
+\fB/sysonify/cores\fR \fIi\fR \fIf\fR \fIf\fR ... : the number of cores, then each core's load in percent
+(not sent while replaying a recording).
+Send errors are counted on the Session tab, never printed.
 .SH FILES
 .TP
 .I $XDG_CONFIG_HOME/sysonify/settings.ini
-Sound settings and the follow target, saved on exit (default \fI~/.config/sysonify/\fR).
+Sound settings, the follow target and the OSC target, saved on exit (default \fI~/.config/sysonify/\fR).
 .TP
 .I ~/sysonify-recordings/session-*.csv
 Recorded sessions; exported WAV files are written next to them.

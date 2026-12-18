@@ -52,6 +52,17 @@ int main() {
     load_settings(c, f2, lng);
     assert(f2.size() == 63);
 
+    // OSC target: round trip, and bad values keep the current ones.
+    OscSettings o{true, "synth.local", 9000}, o2;
+    std::stringstream os;
+    save_settings(a, "", os, o);
+    load_settings(c, f2, os, &o2);
+    assert(o2 == o);
+    std::stringstream obad("osc_port=0\nosc_port=70000\nosc_port=12.5\nosc_enabled=2\nosc_host=\n");
+    load_settings(c, f2, obad, &o2);
+    assert(o2 == o);
+    assert(OscSettings{}.enabled == false);
+
     // Reset.
     reset_settings(a);
     assert(a.tone_vol == def.tone_vol.load() && a.drone_src == def.drone_src.load());

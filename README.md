@@ -25,6 +25,7 @@ the spectrogram shows the tone rising with CPU and a kick drum on each burst of 
   <a href="#build">Build</a> ·
   <a href="#install">Install</a> ·
   <a href="#usage">Usage</a> ·
+  <a href="#osc-output">OSC output</a> ·
   <a href="docs/ARCHITECTURE.md">Architecture</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
@@ -212,6 +213,34 @@ settings, at 48 kHz stereo, next to the CSV.
 > which a root process usually can't reach, and nothing in sysonify needs root. Any future eBPF support
 > will live in a small separate helper with only `CAP_BPF`.
 
+## OSC output
+
+sysonify can drive SuperCollider, Pure Data, Max or TouchOSC. Turn on **OSC output** on the Session tab
+(off by default), or run `sysonify --osc 127.0.0.1:57120` for one session. Every 100 ms it sends UDP
+messages:
+
+| Address | Value |
+|---|---|
+| `/sysonify/cpu`, `/sysonify/mem` | float percent, 0 to 100 |
+| `/sysonify/ctxt`, `/sysonify/faults` | float, per second |
+| `/sysonify/disk` | float KB/s |
+| `/sysonify/tree/cpu`, `/sysonify/tree/mem` | float percent, only while following a process tree |
+| `/sysonify/cores` | int core count, then a float percent per core |
+
+SuperCollider (sclang listens on 57120):
+
+```supercollider
+x = { |f = 220| SinOsc.ar(f, 0, 0.1) ! 2 }.play;
+OSCdef(\cpu, { |msg| x.set(\f, 110 * (2 ** (msg[1] / 25))) }, '/sysonify/cpu');
+```
+
+Pure Data: `[netreceive -u -b 9000]` → `[oscparse]` → `[route sysonify]` → `[route cpu]`, then run
+`sysonify --osc 127.0.0.1:9000`.
+
+> [!NOTE]
+> IPv4 only. "Sent" on the Session tab means handed to the kernel; with nothing listening, Linux reports
+> "Connection refused" on alternate sends.
+
 ## Project layout
 
 ```
@@ -239,6 +268,7 @@ Development history is in [CHANGELOG.md](CHANGELOG.md), one numbered entry per s
   helper with `CAP_BPF`
 - [x] X11 window support (switched on automatically when its headers are installed)
 - [x] Installable: launcher entry, icon, man page; CI on GCC and Clang
+- [x] Per-core chord, network rain, OSC output; sanitizer CI and a render benchmark
 
 ## License
 
