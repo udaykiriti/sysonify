@@ -56,6 +56,41 @@ int main() {
     for (std::size_t i = 0; i < buf.size(); i += 2) differs |= buf[i] != buf[i + 1];
     assert(differs);
 
+    // Core chord: only the chord playing. Idle cores are silent; busy ones add energy, bounded and finite.
+    auto chord_energy = [&](float load, int ncores, double& el, double& er) {
+        Params q;
+        q.tone_vol = q.drone_vol = q.hat_vol = q.tick_vol = q.kick_vol = 0.f;
+        q.chord_vol = 0.5f;  // loudest setting
+        Synth sq(q);
+        sq.last.ncores = ncores;
+        for (int i = 0; i < ncores; ++i) sq.last.cores[i] = load;
+        std::vector<float> o(48000 * 2);
+        render(sq, o.data(), 48000, 2);  // 1 s: the 0.4 s swell has settled
+        el = er = 0;
+        for (std::size_t i = 0; i < o.size(); i += 2) {
+            assert(std::isfinite(o[i]) && std::fabs(o[i]) <= 1.f && std::isfinite(o[i + 1]) && std::fabs(o[i + 1]) <= 1.f);
+            el += o[i] * o[i];
+            er += o[i + 1] * o[i + 1];
+        }
+    };
+    double l0, r0, l1, r1, l2, r2;
+    chord_energy(0.f, 12, l0, r0);
+    assert(l0 == 0 && r0 == 0);  // idle machine: silence
+    chord_energy(0.5f, 12, l1, r1);
+    chord_energy(1.f, 64, l2, r2);
+    assert(l1 > 1 && r1 > 1 && l2 > l1 && r2 > r1);  // busier = louder
+    {
+        Params q;
+        q.tone_vol = q.drone_vol = 0.f;
+        Synth sq(q);
+        sq.last.ncores = 2;
+        sq.last.cores[0] = 1.f;  // only core 0 busy: its note sits left
+        render(sq, buf.data(), 48000, 2);
+        double el = 0, er = 0;
+        for (std::size_t i = 0; i < buf.size(); i += 2) el += buf[i] * buf[i], er += buf[i + 1] * buf[i + 1];
+        assert(el > 2 * er);
+    }
+
     // Width 0: every voice centred, so both channels are identical.
     Params centred;
     centred.drum_width = 0.f;

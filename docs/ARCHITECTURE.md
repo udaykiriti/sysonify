@@ -63,6 +63,9 @@ and offline **Export WAV** both call it, so an export sounds exactly like what y
   arrive at irregular moments like real events, not on a grid. A random-number generator that never
   allocates provides the noise and the timing.
   `hits_per_sec = min(25, 4 × log2(rate / threshold))` above the threshold.
+- **Core chord:** one sine per CPU core (up to 64), on a major pentatonic scale two octaves above the
+  drone root, an octave every 5 cores. Level is load², swelling over 400 ms, scaled by 1/√cores; notes are
+  spread across the stereo width. Per-core load travels in `Metrics` (live only, not in recordings).
 - **Mix:** the hi-hat is panned right and the tick left, using a balance law so the centre stays at full
   level. Each channel is then soft-clipped with `tanh`.
 

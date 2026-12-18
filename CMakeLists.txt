@@ -63,7 +63,7 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/sysonify.1 DESTINATION ${CMAKE_INSTALL
 install(FILES packaging/io.github.udaykiriti.sysonify.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 
 enable_testing()
-foreach(t ring_test psi_test mapping_test proctree_test events_test recording_test settings_test scope_test status_test capture_test)
+foreach(t cpu_test ring_test psi_test mapping_test proctree_test events_test recording_test settings_test scope_test status_test capture_test)
   add_executable(${t} tests/${t}.cpp)
   target_include_directories(${t} PRIVATE src)
   target_compile_options(${t} PRIVATE -Wall -Wextra -UNDEBUG)  # keep asserts in release builds

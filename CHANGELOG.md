@@ -89,3 +89,10 @@ Pushing a `v*` tag builds, tests and publishes a GitHub Release with an AppImage
 tree and SHA256SUMS; the job fails if the tag doesn't match `project(VERSION)`. AppStream metainfo (validated
 with appstream-util and appstreamcli) is installed so software centres can list sysonify with screenshots.
 Work done by a parallel agent; reviewed and merged here.
+
+## 21. Per-core CPU: heat strip and core chord
+`/proc/stat` per-core load (up to 64 cores; offline cores, re-plugged cores and counters going backwards give a
+quiet tick, not a spike). Monitor tab: a per-core heat strip over the last 30 s. Sound: a "core chord" where each
+core plays a pentatonic note in the drone's key, level = load², 400 ms glide, spread across the stereo field,
+real-time safe. Recordings keep their CSV format. Test: `cpu_test`, plus chord and settings checks.
+Work done by a parallel agent; reviewed and merged here.

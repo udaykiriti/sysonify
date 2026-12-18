@@ -37,5 +37,12 @@ int main() {
     pg = pan_gains(7.0);
     assert(near(pg.l, 0) && near(pg.r, 1));
 
+    // Core chord: pentatonic degrees, an octave every 5 cores, repeats after 15 slightly detuned.
+    assert(near(chord_hz(220, 0), 220));
+    assert(near(chord_hz(220, 3), 220 * std::exp2(7 / 12.0)));
+    assert(near(chord_hz(220, 5), 440));
+    assert(near(chord_hz(220, 10), 880));
+    assert(chord_hz(220, 15) > 220 && chord_hz(220, 15) < 221);
+
     std::puts("mapping_test: ok");
 }

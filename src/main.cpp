@@ -176,7 +176,8 @@ void drum_ui(const char* title, const char* id, std::atomic<float>& vol, std::at
 // Written by the sampler thread, read by the GUI thread.
 struct Shared {
     std::atomic<float> cpu{0}, mem{0}, tree_cpu{0}, tree_mem{0}, ctxt{0}, faults{0}, sectors{0};
-    std::atomic<int> tree_procs{0};
+    std::atomic<int> tree_procs{0}, ncores{0};
+    std::array<std::atomic<float>, kMaxCores> cores{};
     std::atomic<bool> psi_ok{true};
     std::atomic<unsigned> seq{0};
 
@@ -214,9 +215,28 @@ struct Vis {
     std::chrono::steady_clock::time_point last_frame = std::chrono::steady_clock::now();
 };
 
+// Per-core load over the last 30 s, one column per 3 samples (their mean). 64 cores x 100 columns =
+// 25.6k vertices, leaving room for the tab's graphs under ImGui's 16-bit index limit (65535).
+struct CoreHeat {
+    static constexpr int kCols = 100, kStep = 3;
+    std::array<std::array<float, kMaxCores>, kCols> v{};
+    std::array<float, kMaxCores> acc{};
+    int col = 0, n = 0, ncores = 0;
+    void add(const Metrics& m) {
+        ncores = std::clamp(m.ncores, 0, kMaxCores);
+        for (int i = 0; i < kMaxCores; ++i) acc[i] += m.cores[i];
+        if (++n < kStep) return;
+        for (int i = 0; i < kMaxCores; ++i) v[col][i] = acc[i] / kStep;
+        acc.fill(0.f);
+        n = 0;
+        col = (col + 1) % kCols;
+    }
+};
+
 // GUI-thread state.
 struct Ui {
     Metrics m;
+    CoreHeat core_heat;
     History cpu_h, mem_h, tree_cpu_h, tree_mem_h, ctxt_h, faults_h, disk_h;
     Vis vis;
     bool fast = false;  // the visualizer tab is open: redraw at ~30 fps instead of 10
@@ -330,6 +350,26 @@ void monitor_tab(Shared& sh, Ui& ui) {
     ImGui::SeparatorText("Machine");
     std::snprintf(overlay, sizeof overlay, "CPU %.1f%%", m.cpu * 100.0);
     ui.cpu_h.plot("##cpu", overlay, kColCpu);
+    if (const CoreHeat& ch = ui.core_heat; ch.ncores > 0) {
+        // Cores top to bottom, time left to right (newest on the right), heat() colour = load.
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        const float w = ImGui::GetContentRegionAvail().x, h = std::clamp(ch.ncores * 6.f, 24.f, 160.f);
+        const float cw = w / CoreHeat::kCols, rh = h / ch.ncores;
+        for (int x = 0; x < CoreHeat::kCols; ++x) {
+            const auto& c = ch.v[(ch.col + x) % CoreHeat::kCols];  // oldest first
+            for (int k = 0; k < ch.ncores; ++k) {
+                const ImVec2 a(p0.x + x * cw, p0.y + k * rh);
+                dl->AddRectFilled(a, ImVec2(a.x + cw + 0.5f, a.y + rh + 0.5f), heat(c[k]));
+            }
+        }
+        ImGui::Dummy(ImVec2(w, h));
+        if (ImGui::IsItemHovered()) {
+            const int k = std::clamp(static_cast<int>((ImGui::GetMousePos().y - p0.y) / rh), 0, ch.ncores - 1);
+            ImGui::SetTooltip("Core %d: %.0f%%", k, m.cores[k] * 100.0);
+        }
+        ImGui::TextDisabled("%d cores, last 30 s", ch.ncores);
+    }
     if (sh.psi_ok) {
         std::snprintf(overlay, sizeof overlay, "Memory stall %.1f%%", m.mem * 100.0);
         ui.mem_h.plot("##mem", overlay, kColMem);
@@ -412,13 +452,18 @@ void sound_tab(Params& p, const Metrics& m, bool audio_running) {
     ImGui::ProgressBar(static_cast<float>(drone_level(p.drone_gain, metric(m, p.drone_src))), ImVec2(-1, 0),
                        "intensity");
 
+    ImGui::SeparatorText("Core chord");
+    slider("Volume##chord", p.chord_vol, 0.f, 0.5f);
+    ImGui::TextDisabled("Each CPU core (%d here) plays a pentatonic note in the drone's key, louder as it gets busier.",
+                        m.ncores);
+
     ImGui::SeparatorText("Percussion");
     ImGui::TextDisabled("Silent below the threshold; each doubling above it adds 4 hits/s.");
     drum_ui("Hi-hat: context switches", "##hat", p.hat_vol, p.hat_thresh, m.ctxt, "/s", 100.f, 1e6f);
     drum_ui("Tick: page faults", "##tick", p.tick_vol, p.tick_thresh, m.faults, "/s", 100.f, 1e6f);
     drum_ui("Kick: disk I/O", "##kick", p.kick_vol, p.kick_thresh, m.sectors / 2.f, " KB/s", 1.f, 1e5f, 0.5f);
     slider("Stereo width", p.drum_width, 0.f, 1.f);
-    ImGui::TextDisabled("Hi-hat to the right, tick to the left, kick in the centre.");
+    ImGui::TextDisabled("Hi-hat to the right, tick to the left, kick in the centre; chord notes spread across.");
 
     ImGui::Spacing();
     if (ImGui::Button("Reset sound settings")) reset_settings(p);
@@ -685,7 +730,7 @@ int main(int argc, char** argv) {
         std::size_t replay_pos = 0;
         while (running.load()) {
             Metrics s;
-            s.cpu = static_cast<float>(cpu.sample());
+            cpu.sample(s);
             const auto p = psi.sample();
             s.mem = p ? static_cast<float>(*p) : 0.f;
 
@@ -753,6 +798,8 @@ int main(int argc, char** argv) {
             sh.ctxt = s.ctxt;
             sh.faults = s.faults;
             sh.sectors = s.sectors;
+            sh.ncores = s.ncores;
+            for (int i = 0; i < kMaxCores; ++i) sh.cores[i] = s.cores[i];
             sh.tree_procs = t.procs;
             if (!follow.empty()) {
                 std::lock_guard lock(sh.mu);
@@ -797,6 +844,9 @@ int main(int argc, char** argv) {
         if (const auto seq = sh.seq.load(std::memory_order_acquire); seq != ui.seen) {
             ui.seen = seq;
             ui.m = {sh.cpu, sh.mem, sh.tree_cpu, sh.tree_mem, sh.ctxt, sh.faults, sh.sectors};
+            ui.m.ncores = sh.ncores;
+            for (int i = 0; i < kMaxCores; ++i) ui.m.cores[i] = sh.cores[i];
+            ui.core_heat.add(ui.m);
             ui.cpu_h.add(ui.m.cpu);
             ui.mem_h.add(ui.m.mem);
             ui.tree_cpu_h.add(ui.m.tree_cpu);

@@ -1,7 +1,11 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
+#include <type_traits>
+
+constexpr int kMaxCores = 64;  // per-core load beyond this many cores is ignored
 
 // One sample of what we listen to. All values 0..1.
 struct Metrics {
@@ -12,7 +16,12 @@ struct Metrics {
 
     // Event rates per second (not 0..1); they drive the percussion.
     float ctxt = 0, faults = 0, sectors = 0;
+
+    // Per-core load 0..1 for cores 0..ncores-1 (offline cores read 0). Live only: recordings don't store it.
+    int ncores = 0;
+    std::array<float, kMaxCores> cores{};
 };
+static_assert(std::is_trivially_copyable_v<Metrics>);  // travels through the lock-free ring
 
 enum Source : int { kSrcCpu = 0, kSrcMem, kSrcTreeCpu, kSrcTreeMem, kSrcCount };
 inline const char* const kSourceNames[kSrcCount] = {"CPU load", "Memory stall", "Followed CPU", "Followed RAM"};
@@ -44,6 +53,7 @@ struct Params {
     std::atomic<float> hat_vol{0.15f}, hat_thresh{20000.f};    // context switches/s
     std::atomic<float> tick_vol{0.15f}, tick_thresh{2000.f};   // page faults/s
     std::atomic<float> kick_vol{0.3f}, kick_thresh{200.f};     // disk sectors/s (200 = 100 KB/s)
+    std::atomic<float> chord_vol{0.12f};  // core chord: one pentatonic note per CPU core
     std::atomic<float> drum_width{0.6f};  // 0 = all drums centred; 1 = hi-hat hard right, tick hard left
 };
 static_assert(std::atomic<float>::is_always_lock_free && std::atomic<int>::is_always_lock_free);
@@ -62,6 +72,14 @@ struct PanGains {
 inline PanGains pan_gains(double pan) {
     pan = std::clamp(pan, 0.0, 1.0);
     return {std::min(1.0, 2.0 * (1.0 - pan)), std::min(1.0, 2.0 * pan)};
+}
+
+// Core chord: core i plays degree i%5 of a major pentatonic scale on `root`, climbing an octave every
+// 5 cores over 3 octaves. Past 15 cores notes repeat, detuned slightly so equal notes don't phase-stack.
+inline double chord_hz(double root, int core) {
+    static constexpr int kSemis[5] = {0, 2, 4, 7, 9};
+    const int deg = core % 5, oct = (core / 5) % 3, lap = core / 15;
+    return root * std::exp2(oct + kSemis[deg] / 12.0) * (1.0 + 0.003 * lap);
 }
 
 // Event rate to drum hits per second: silent up to the threshold, then +4 hits/s per doubling, capped.

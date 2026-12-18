@@ -45,6 +45,7 @@ the spectrogram shows the tone rising with CPU and a kick drum on each burst of 
 | **Hi-hat** (right) | Context switches/s | `/proc/stat` `ctxt` |
 | **Tick** (left) | Page faults/s | `/proc/vmstat` `pgfault` |
 | **Kick** (centre) | Disk I/O | `/proc/diskstats` |
+| **Core chord** | Load of each CPU core | `/proc/stat` `cpuN` |
 
 Each sound can be driven by any of the machine-wide metrics or by the **followed process tree**: its share
 of the CPU or its RAM. The drums are silent below a threshold you set, then add 4 hits/s each time the rate
@@ -69,7 +70,10 @@ Both lines are real readings:
 
 ## Features
 
-- **Monitor:** 30-second graphs of CPU, memory stall, context switches, page faults and disk.
+- **Monitor:** 30-second graphs of CPU, memory stall, context switches, page faults and disk, plus a
+  **per-core heat strip** (one row per core).
+- **Core chord:** every CPU core plays a soft note from a pentatonic scale in the drone's key, spread
+  across the stereo field. A busy machine becomes a chord; an idle one goes quiet.
 - **Follow a process tree** by name or PID (`ninja`, `make`, `cargo`, `1234`) with a live
   **top-processes table**. It waits for a match, so you can set it up before starting the build.
 - **Visualizer:** waveform, a 64-band spectrum, a 12-second spectrogram and lights that flash on each drum

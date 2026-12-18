@@ -1,6 +1,7 @@
 #pragma once
 // The sound engine: metrics in, audio samples out.
 #include <cmath>
+#include <algorithm>
 #include <cstdint>
 #include <numbers>
 
@@ -22,6 +23,8 @@ struct Synth {
     double hz = 110.0, phase = 0.0;  // tone
     double drone = 0.0;              // drone intensity 0..1, smoothed
     double drone_phase[3] = {0, 0, 0};
+    int chord_n = 0;  // notes that may still be sounding: the most cores seen
+    double chord_amp[kMaxCores] = {}, chord_phase[kMaxCores] = {};
 
     // Percussion. Each voice fires at random moments (Poisson) at a density set by an event rate.
     struct Drum {
@@ -69,6 +72,21 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
     const double kick_decay = std::exp(-1.0 / (0.15 * sr));
     const double width = p.drum_width.load(std::memory_order_relaxed);
     const PanGains hat_pan = pan_gains(0.5 + 0.5 * width), tick_pan = pan_gains(0.5 - 0.5 * width);
+
+    // Core chord, in the drone's key two octaves up. Notes spread left to right by core number; each
+    // note's level is its core's load squared (idle cores fall silent), scaled so a full chord stays soft.
+    const int ncores = std::clamp(s.last.ncores, 0, kMaxCores);
+    s.chord_n = std::max(s.chord_n, ncores);
+    const double chord_gain = p.chord_vol.load(std::memory_order_relaxed) / std::sqrt(std::max(1, ncores));
+    const double chord_glide = glide_coef(0.4, sr);  // swell over ~0.4 s: never clicks
+    double chord_target[kMaxCores], chord_inc[kMaxCores];
+    PanGains chord_pan[kMaxCores];
+    for (int k = 0; k < s.chord_n; ++k) {
+        const double load = k < ncores ? std::clamp(static_cast<double>(s.last.cores[k]), 0.0, 1.0) : 0.0;
+        chord_target[k] = chord_gain * load * load;
+        chord_inc[k] = chord_hz(drone_base * 4, k) / sr;
+        chord_pan[k] = pan_gains(ncores > 1 ? 0.5 + width * (k / (ncores - 1.0) - 0.5) : 0.5);
+    }
     for (std::uint32_t i = 0; i < frames; ++i) {
         s.hz += (target_hz - s.hz) * tone_glide;
         s.drone += (target_drone - s.drone) * drone_glide;
@@ -125,9 +143,20 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
             s.kick.env *= kick_decay;
         }
 
+        double chord_l = 0, chord_r = 0;
+        for (int k = 0; k < s.chord_n; ++k) {
+            s.chord_amp[k] += (chord_target[k] - s.chord_amp[k]) * chord_glide;
+            if (s.chord_amp[k] < 1e-5) continue;
+            const double c = s.chord_amp[k] * std::sin(kTwoPi * s.chord_phase[k]);
+            chord_l += c * chord_pan[k].l;
+            chord_r += c * chord_pan[k].r;
+            s.chord_phase[k] += chord_inc[k];
+            s.chord_phase[k] -= std::floor(s.chord_phase[k]);
+        }
+
         // Soft clip each side: stacked voices never hard-clip.
-        const auto l = static_cast<float>(std::tanh(v + hat_out * hat_pan.l + tick_out * tick_pan.l));
-        const auto r = static_cast<float>(std::tanh(v + hat_out * hat_pan.r + tick_out * tick_pan.r));
+        const auto l = static_cast<float>(std::tanh(v + hat_out * hat_pan.l + tick_out * tick_pan.l + chord_l));
+        const auto r = static_cast<float>(std::tanh(v + hat_out * hat_pan.r + tick_out * tick_pan.r + chord_r));
         const float mono = 0.5f * (l + r);
         if (s.tap) s.tap->write(mono);
         if (channels == 1) {
