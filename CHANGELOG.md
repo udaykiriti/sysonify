@@ -67,3 +67,8 @@ MIT `LICENSE`. README: no emojis; GitHub note/tip/important/warning/caution boxe
 upgrading thresholds, never run with sudo); idle vs build status line as a red/green diff; table of contents;
 collapsible command-line reference and CSV format; roadmap checklist; license section crediting bundled
 dependencies. ARCHITECTURE: real-time-safety warning for `render()`, a note on short-lived processes, a testing tip.
+
+## 17. Follow mode counts short-lived processes
+Tree CPU now includes reaped children's time (`cutime`/`cstime`), minus what a child already contributed
+while alive. Busy children lasting 25 ms read 0.14 cores before and 1.00 now; 350 ms children read 0.99 (no
+double counting). On a real clean `ninja -j4` build: 92.4 CPU-s measured vs 92.44 from `time` (old code: 5% low).

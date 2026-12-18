@@ -69,8 +69,11 @@ and offline **Export WAV** both call it, so an export sounds exactly like what y
 ## Following a process tree (`proctree.hpp`)
 
 > [!NOTE]
-> CPU time used by a process that starts *and* exits between two samples (under 100 ms) is not counted.
-> Short-lived compiler steps can be missed this way. Only exec/exit events from eBPF would fix this.
+> A process that starts *and* exits between two samples is never seen itself, but its CPU is still counted:
+> when its parent reaps it, the kernel adds the child's total time to the parent's `cutime`/`cstime`, which
+> sysonify reads. Time a child already contributed while alive is subtracted when it vanishes, so nothing
+> is counted twice. On a real `ninja -j4` build the result matched `time`'s user+sys within 0.1%. The only
+> CPU still missed is from processes whose reaper is outside the followed tree.
 
 Each tick reads `/proc/<pid>/stat` only for processes already in the tree and for PIDs it hasn't seen
 before. A full rescan runs once a second. This is safe because a process outside the tree can't become
@@ -78,7 +81,7 @@ a descendant later: when a parent dies, its children move up the tree, never dow
 a process that later `exec`s into the followed name, which the once-a-second rescan catches. That brings
 a sample down from ~4 ms to ~1 ms. The test suite checks the exec case and the one-second limit.
 
-CPU is measured as the difference in `utime + stime` between samples. A process that has just joined
+CPU is measured as the difference in `utime + stime + cutime + cstime` between samples. A process that has just joined
 the tree only gets its CPU counted from its second sample, because its earlier cached reading is out of
 date. The top-processes table uses 1-second windows, because at 100 ms one clock tick is already 10% of a
 core.

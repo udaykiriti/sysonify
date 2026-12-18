@@ -21,8 +21,11 @@ struct ProcStat {
     int pid = 0;
     std::string comm;
     int ppid = 0;
-    unsigned long long ticks = 0;  // utime + stime, in clock ticks
+    unsigned long long ticks = 0;   // utime + stime, in clock ticks: this process's own CPU
+    unsigned long long cticks = 0;  // cutime + cstime: CPU of its children that exited and were reaped
     long rss_pages = 0;
+
+    unsigned long long total() const { return ticks + cticks; }
 };
 
 // Parse one /proc/<pid>/stat line. comm may itself contain spaces and ')', so split on the LAST ')'.
@@ -35,10 +38,12 @@ inline std::optional<ProcStat> parse_proc_stat(const std::string& line) {
     if (std::from_chars(line.data(), line.data() + open, s.pid).ec != std::errc{}) return std::nullopt;
     s.comm = line.substr(open + 1, close - open - 1);
 
-    // Fields after ')' start at field 3 (state). We need 4 ppid, 14 utime, 15 stime, 24 rss.
+    // Fields after ')' start at field 3 (state). We need 4 ppid, 14 utime, 15 stime, 16 cutime,
+    // 17 cstime, 24 rss.
     const char* p = line.data() + close + 1;
     const char* const endp = line.data() + line.size();
     unsigned long long utime = 0, stime = 0;
+    long long cutime = 0, cstime = 0;  // signed in the kernel's format; never negative in practice
     for (int field = 3; field <= 24; ++field) {
         while (p < endp && *p == ' ') ++p;
         if (p >= endp) return std::nullopt;  // truncated line
@@ -49,11 +54,14 @@ inline std::optional<ProcStat> parse_proc_stat(const std::string& line) {
         if (field == 4) ok = num(s.ppid);
         else if (field == 14) ok = num(utime);
         else if (field == 15) ok = num(stime);
+        else if (field == 16) ok = num(cutime);
+        else if (field == 17) ok = num(cstime);
         else if (field == 24) ok = num(s.rss_pages);
         if (!ok) return std::nullopt;
         p = tok_end;
     }
     s.ticks = utime + stime;
+    s.cticks = static_cast<unsigned long long>(std::max(0LL, cutime) + std::max(0LL, cstime));
     return s;
 }
 
@@ -185,22 +193,48 @@ public:
 
         TreeSample out;
         out.procs = static_cast<int>(tree.size());
-        unsigned long long d_ticks = 0;
+        // CPU is counted on each process's total = own + reaped children. A child that starts and
+        // exits between two samples is never seen itself, but its CPU lands in its parent's cutime
+        // and cstime when the parent reaps it, so it is still counted.
+        long long d_ticks = 0;
         long rss = 0;
-        std::unordered_map<int, unsigned long long> ticks;
+        std::unordered_map<int, unsigned long long> ticks, totals;
+        std::unordered_map<int, Member> members;
         ticks.reserve(procs.size());
+        totals.reserve(procs.size());
         for (const auto& p : procs) {
             ticks[p.pid] = p.ticks;
+            totals[p.pid] = p.total();
             if (!tree.count(p.pid)) continue;
+            members[p.pid] = {p.total(), p.ppid};
             rss += p.rss_pages;
-            // A PID missing from the last scan started since then, so all its ticks are new. One that
+            // A PID missing from the last scan started since then, so all its time is new. One that
             // just joined the tree (exec, filter change) has a stale cached baseline: count it next tick.
-            // shortcut: CPU used by processes that exited between scans is lost; use eBPF if that matters.
-            const auto it = prev_.find(p.pid);
             if (!have_prev_) continue;
-            if (it == prev_.end()) d_ticks += p.ticks;
-            else if (last_tree_.count(p.pid) && p.ticks >= it->second) d_ticks += p.ticks - it->second;
+            const auto it = prev_.find(p.pid);
+            if (it == prev_.end()) d_ticks += static_cast<long long>(p.total());
+            else if (last_tree_.count(p.pid) && p.total() >= it->second)
+                d_ticks += static_cast<long long>(p.total() - it->second);
         }
+        // A member that vanished was (or will be) reaped by its parent, whose cutime then jumps by
+        // the child's *whole* total, part of which we already counted while the child was alive.
+        // Take that part back out, but only when the reaper is a surviving member we counted by delta.
+        // shortcut: if the reaper hasn't reaped yet (zombie gone, parent mid-wait) the subtraction
+        // can land a tick early; the clamp below keeps one sample from going negative.
+        for (const auto& [pid, m] : last_members_) {
+            if (members.count(pid)) continue;
+            int anc = m.ppid;
+            for (int hops = 0; hops < 64 && anc > 0 && !members.count(anc); ++hops) {
+                const auto up = last_members_.find(anc);  // ancestor vanished too: keep climbing
+                if (up == last_members_.end()) {
+                    anc = 0;
+                    break;
+                }
+                anc = up->second.ppid;
+            }
+            if (anc > 0 && members.count(anc) && last_tree_.count(anc)) d_ticks -= static_cast<long long>(m.total);
+        }
+        d_ticks = std::max(0LL, d_ticks);
 
         const double dt = std::chrono::duration<double>(now - prev_time_).count();
         if (have_prev_ && dt > 0) out.cpu = std::min(1.0, d_ticks / (dt * hz_ * ncpu_));
@@ -227,15 +261,21 @@ public:
         }
         out.top = top_;
 
-        prev_ = std::move(ticks);  // all PIDs, so changing the filter never counts old CPU time as new
+        prev_ = std::move(totals);  // all PIDs, so changing the filter never counts old CPU time as new
         last_tree_ = tree;
+        last_members_ = std::move(members);
         prev_time_ = now;
         have_prev_ = true;
         return out;
     }
 
 private:
-    std::unordered_map<int, unsigned long long> prev_;
+    struct Member {
+        unsigned long long total = 0;
+        int ppid = 0;
+    };
+    std::unordered_map<int, unsigned long long> prev_;  // total() of every PID at the last sample
+    std::unordered_map<int, Member> last_members_;     // tree members at the last sample
     std::chrono::steady_clock::time_point prev_time_{};
     bool have_prev_ = false;
     int full_scans_ = 0;

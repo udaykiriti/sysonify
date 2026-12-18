@@ -26,6 +26,12 @@ int main() {
     s = parse_proc_stat(stat_line(9, "evil ) name", 3, 1, 2, 7));
     assert(s && s->comm == "evil ) name" && s->ppid == 3 && s->ticks == 3 && s->rss_pages == 7);
 
+    // Fields 16/17 (cutime, cstime: reaped children) are read separately from the process's own time.
+    s = parse_proc_stat("7 (make) S 1 7 7 0 -1 0 0 0 0 0 10 4 50 6 20 0 1 0 100 1000 9 1");
+    assert(s && s->ticks == 14 && s->cticks == 56 && s->total() == 70 && s->rss_pages == 9);
+    s = parse_proc_stat("7 (make) S 1 7 7 0 -1 0 0 0 0 0 10 4 -3 6 20 0 1 0 100 1000 9 1");
+    assert(s && s->cticks == 6);  // a negative field never wraps into a huge unsigned count
+
     assert(!parse_proc_stat(""));
     assert(!parse_proc_stat("12 (x) S 1 2 3"));  // truncated
     assert(!parse_proc_stat("abc (x) S 1"));     // bad pid
@@ -104,6 +110,45 @@ int main() {
         std::printf("exec'd process found after %.2f s, %d full scans\n", found_after, scans);
         assert(found_after > 0 && found_after < 1.6);  // 0.3 s before exec + at most ~1.1 s
         assert(scans <= 4);                            // not every tick
+    }
+
+    // Children run one after another, each busy for child_ms, while the parent waits for each one.
+    //  25 ms: most start and exit between two 100 ms samples, so only the parent's cutime/cstime sees them.
+    // 350 ms: each child is seen alive and counted, then its whole lifetime lands in the parent's cutime
+    //         when it is reaped; that must not be counted twice.
+    // Either way the followed tree uses about one core.
+    for (const int child_ms : {25, 350}) {
+        const pid_t parent = fork();
+        if (parent == 0) {
+            const auto stop = std::chrono::steady_clock::now() + std::chrono::milliseconds(2500);
+            while (std::chrono::steady_clock::now() < stop) {
+                const pid_t c = fork();
+                if (c == 0) {
+                    const auto t = std::chrono::steady_clock::now() + std::chrono::milliseconds(child_ms);
+                    volatile unsigned long spin = 0;
+                    while (std::chrono::steady_clock::now() < t) spin = spin + 1;
+                    _exit(0);
+                }
+                waitpid(c, nullptr, 0);
+            }
+            _exit(0);
+        }
+        TreeSampler ts3;
+        const std::string f = std::to_string(parent);
+        ts3.sample(f);
+        usleep(200'000);
+        ts3.sample(f);  // baseline after the first children
+        double cores = 0;
+        int n = 0;
+        const double ncpu = static_cast<double>(sysconf(_SC_NPROCESSORS_ONLN));
+        for (int i = 0; i < 15; ++i) {  // 1.5 s of 100 ms samples
+            usleep(100'000);
+            cores += ts3.sample(f).cpu * ncpu;
+            ++n;
+        }
+        waitpid(parent, nullptr, 0);
+        std::fprintf(stderr, "%d ms children: measured %.2f cores (expect ~1)\n", child_ms, cores / n);
+        assert(cores / n > 0.7 && cores / n < 1.3);
     }
 
     std::puts("proctree_test: ok");
