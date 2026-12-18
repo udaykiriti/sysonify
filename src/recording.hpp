@@ -19,15 +19,16 @@
 #include "synth.hpp"
 
 constexpr double kStepSeconds = 0.1;  // one recorded row per sampler tick
-inline constexpr const char* kCsvHeader = "t,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors";
+inline constexpr const char* kCsvHeader = "t,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors,net";
 
 inline void write_row(std::ostream& o, double t, const Metrics& m) {
     o << t << ',' << m.cpu << ',' << m.mem << ',' << m.tree_cpu << ',' << m.tree_mem << ',' << m.ctxt << ','
-      << m.faults << ',' << m.sectors << '\n';
+      << m.faults << ',' << m.sectors << ',' << m.net << '\n';
 }
 
 // Recordings are files a user can edit or download, so every value is checked: ratios are clamped
 // to 0..1, rates must be finite, non-negative and fit a float. Fills `err` with the first bad line.
+// Rows have 9 columns; 8-column rows (recordings made before `net` existed) load with net = 0.
 inline std::optional<std::vector<Metrics>> parse_recording(std::istream& in, std::string& err) {
     std::vector<Metrics> out;
     std::string line;
@@ -37,11 +38,11 @@ inline std::optional<std::vector<Metrics>> parse_recording(std::istream& in, std
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line.rfind("t,", 0) == 0) continue;  // blank or header
 
-        double v[8];
+        double v[9] = {};
         std::istringstream ls(line);
         std::string cell;
         int n = 0;
-        while (n < 8 && std::getline(ls, cell, ',')) {
+        while (n < 9 && std::getline(ls, cell, ',')) {
             try {
                 std::size_t used = 0;
                 v[n] = std::stod(cell, &used);
@@ -56,13 +57,13 @@ inline std::optional<std::vector<Metrics>> parse_recording(std::istream& in, std
             }
             ++n;
         }
-        if (n != 8 || std::getline(ls, cell, ',')) {
-            err = "line " + std::to_string(lineno) + ": expected 8 columns";
+        if (n < 8 || std::getline(ls, cell, ',')) {
+            err = "line " + std::to_string(lineno) + ": expected 9 columns (or 8 in old recordings)";
             return std::nullopt;
         }
         auto ratio = [](double x) { return static_cast<float>(std::min(x, 1.0)); };
         out.push_back({ratio(v[1]), ratio(v[2]), ratio(v[3]), ratio(v[4]), static_cast<float>(v[5]),
-                       static_cast<float>(v[6]), static_cast<float>(v[7])});
+                       static_cast<float>(v[6]), static_cast<float>(v[7]), static_cast<float>(v[8])});
     }
     if (out.empty()) {
         err = "no samples in file";

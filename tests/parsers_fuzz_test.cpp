@@ -30,7 +30,7 @@ static const std::string kTokens[] = {
     "0", "1", "-1", "18446744073709551615", "18446744073709551616", "9223372036854775807", "-9223372036854775808",
     "99999999999999999999999999", "1e300", "-1e300", "1e-400", "nan", "inf", "-inf", "0x1p+10", "3.5", " ", "  ",
     "\t", "\n", "\r\n", ",", "=", "(", ")", "some", "full", "total=", "avg10=", "ctxt", "pgfault", "sda", "t,",
-    "#", "tone_vol", "tone_src", "follow", "kick_thresh", std::string("\0", 1), "\xff\xfe", "é"};
+    "#", "tone_vol", "tone_src", "follow", "kick_thresh", "net_thresh", "lo:", "eth0:", std::string("\0", 1), "\xff\xfe", "é"};
 
 // One mutation of `s`: truncate, drop/duplicate/flip a byte, splice a token, insert a NUL, or grow a long run.
 static std::string mutate(std::string s) {
@@ -115,7 +115,20 @@ int main() {
           " 259 0 nvme0n1 18446744073709551615 0 18446744073709551615 0 0 0 18446744073709551615\n", long_line},
          2000, [](const std::string& s) { (void)parse_diskstats_sectors(s, [](const std::string&) { return true; }); });
 
-    fuzz({std::string(kCsvHeader) + "\n0,0.5,0.01,0,0,1000,200,0\n0.1,1,0,0.2,0.3,9e4,1e5,7\n",
+    // /proc/net/dev: headers, no space after the colon, 64-bit maxima, short lines.
+    const NetCounts net_base = {{"eth0", 1000}, {"wlo1", 18446744073709551615ULL}};
+    fuzz({"Inter-|   Receive |  Transmit\n face |bytes packets|bytes packets\n"
+          "    lo: 702148 5901 0 0 0 0 0 0 702148 5901 0 0 0 0 0 0\n  wlo1: 1000 2 0 8 0 0 0 0 500 1 0 50 0 0 0 0\n",
+          "eth0:18446744073709551615 1 0 0 0 0 0 0 18446744073709551615 1 0 0 0 0 0 0\n", "eth0: 1 2 3\n:\n", long_line},
+         2000, [&](const std::string& s) {
+             const NetCounts n = parse_net_dev(s, [](const std::string& name) { return name != "lo"; });
+             for (const auto& [name, bytes] : n) assert(!name.empty() && name != "lo");
+             (void)net_bytes_delta(net_base, n);
+             (void)net_bytes_delta(n, net_base);
+         });
+
+    fuzz({std::string(kCsvHeader) + "\n0,0.5,0.01,0,0,1000,200,0,5e4\n0.1,1,0,0.2,0.3,9e4,1e5,7,0\n",
+          "t,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors\n0,0.5,0.01,0,0,1000,200,0\n",
           "0,0,0,0,0,1e300,1e300,1e300\n", "0,2,2,2,2,0,0,0\r\n", "0,0,0,0,0,0,0," + long_line + "\n"},
          1500, [](const std::string& s) {
              std::istringstream in(s);
@@ -124,7 +137,7 @@ int main() {
                  assert(!rec->empty());
                  for (const auto& m : *rec) {
                      for (float r : {m.cpu, m.mem, m.tree_cpu, m.tree_mem}) assert(r >= 0.f && r <= 1.f);
-                     for (float r : {m.ctxt, m.faults, m.sectors}) assert(std::isfinite(r) && r >= 0.f);
+                     for (float r : {m.ctxt, m.faults, m.sectors, m.net}) assert(std::isfinite(r) && r >= 0.f);
                  }
              } else {
                  assert(!err.empty());

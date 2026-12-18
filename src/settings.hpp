@@ -30,6 +30,8 @@ inline constexpr FloatSetting kFloatSettings[] = {
     {"tick_thresh", &Params::tick_thresh, 100.f, 1e6f},
     {"kick_vol", &Params::kick_vol, 0.f, 0.5f},
     {"kick_thresh", &Params::kick_thresh, 2.f, 2e5f},  // sectors/s (the GUI shows KB/s = half)
+    {"net_vol", &Params::net_vol, 0.f, 0.5f},
+    {"net_thresh", &Params::net_thresh, 1024.f, 1.024e9f},  // bytes/s (the GUI shows KB/s = /1024)
     {"drum_width", &Params::drum_width, 0.f, 1.f},
     {"chord_vol", &Params::chord_vol, 0.f, 0.5f},
 };

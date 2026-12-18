@@ -11,13 +11,19 @@ int main() {
     // Round-trip.
     std::stringstream csv;
     csv << kCsvHeader << '\n';
-    const Metrics a{0.5f, 0.1f, 0.2f, 0.05f, 4000, 3000, 250};
+    const Metrics a{0.5f, 0.1f, 0.2f, 0.05f, 4000, 3000, 250, 123456};
     write_row(csv, 0.0, a);
     write_row(csv, 0.1, {});
     std::string err;
     auto rec = parse_recording(csv, err);
     assert(rec && rec->size() == 2);
-    assert((*rec)[0].cpu == 0.5f && (*rec)[0].ctxt == 4000 && (*rec)[0].sectors == 250 && (*rec)[1].cpu == 0);
+    assert((*rec)[0].cpu == 0.5f && (*rec)[0].ctxt == 4000 && (*rec)[0].sectors == 250 && (*rec)[0].net == 123456 &&
+           (*rec)[1].cpu == 0);
+
+    // Old 8-column recordings (no net column) still load, with net = 0.
+    std::stringstream old("t,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors\n0,0.5,0.1,0,0,4000,3000,250\n");
+    rec = parse_recording(old, err);
+    assert(rec && rec->size() == 1 && (*rec)[0].sectors == 250 && (*rec)[0].net == 0);
 
     // Bad input is rejected with a line number, never half-loaded.
     auto bad = [&](const char* text) {
@@ -28,7 +34,10 @@ int main() {
     };
     assert(bad(""));
     assert(bad("t,cpu\n0,0.5\n"));                       // too few columns
-    assert(bad("0,1,1,1,1,1,1,1,1\n"));                  // too many
+    assert(bad("0,1,1,1,1,1,1,1,1,1\n"));                // too many
+    assert(bad("0,0,0,0,0,0,0,0,-5\n"));                 // negative net
+    assert(bad("0,0,0,0,0,0,0,0,1e39\n"));               // net doesn't fit a float
+    assert(bad("0,0,0,0,0,0,0,0,inf\n"));                // non-finite net
     assert(bad("0,abc,0,0,0,0,0,0\n"));                  // not a number
     assert(bad("0,0.5x,0,0,0,0,0,0\n"));                 // trailing junk
     assert(bad("0,nan,0,0,0,0,0,0\n"));                  // NaN
@@ -43,7 +52,7 @@ int main() {
     // Synth: busy metrics produce sound, bounded by the soft clip, never NaN.
     Params p;
     Synth s(p);
-    s.last = {1, 1, 1, 1, 1e7f, 1e7f, 1e7f};  // everything maxed: all voices fire
+    s.last = {1, 1, 1, 1, 1e7f, 1e7f, 1e7f, 1e9f};  // everything maxed: all voices fire
     std::vector<float> buf(48000 * 2);
     render(s, buf.data(), 48000, 2);
     double peak = 0;
@@ -89,6 +98,40 @@ int main() {
         double el = 0, er = 0;
         for (std::size_t i = 0; i < buf.size(); i += 2) el += buf[i] * buf[i], er += buf[i + 1] * buf[i + 1];
         assert(el > 2 * er);
+    }
+
+    // Rain (network) alone: silent at or below the threshold; above it, denser and louder as throughput
+    // grows, bounded and finite, spread across both sides.
+    auto rain = [&](float net, double& el, double& er) {
+        Params q;
+        q.tone_vol = q.drone_vol = q.hat_vol = q.tick_vol = q.kick_vol = q.chord_vol = 0.f;
+        q.drum_width = 1.f;
+        Synth sx(q);
+        sx.last.net = net;
+        std::vector<float> o(48000 * 4 * 2);  // 4 s: enough drops for a stable average
+        render(sx, o.data(), 48000 * 4, 2);
+        el = er = 0;
+        for (std::size_t i = 0; i < o.size(); i += 2) {
+            assert(std::isfinite(o[i]) && std::fabs(o[i]) <= 1.f && std::isfinite(o[i + 1]) && std::fabs(o[i + 1]) <= 1.f);
+            el += o[i] * o[i];
+            er += o[i + 1] * o[i + 1];
+        }
+    };
+    {
+        const float th = Params{}.net_thresh;
+        double ql, qr, ml, mr, hl, hr;
+        rain(th, ql, qr);
+        assert(ql == 0 && qr == 0);  // at the threshold: silence
+        rain(th * 4, ml, mr);        // 8 drops/s
+        rain(1e9f, hl, hr);          // capped 25 drops/s
+        assert(ml > 0.1 && mr > 0.1 && hl + hr > 2 * (ml + mr));
+        Params q;
+        q.net_vol = 0.f;
+        Synth sx(q);
+        sx.last.net = 1e9f;
+        q.tone_vol = q.drone_vol = q.chord_vol = 0.f;
+        render(sx, buf.data(), 48000, 2);
+        for (float x : buf) assert(x == 0.f);  // volume 0 mutes it
     }
 
     // Width 0: every voice centred, so both channels are identical.

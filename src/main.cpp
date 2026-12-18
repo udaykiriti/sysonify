@@ -124,7 +124,8 @@ bool parse_options(int argc, char** argv, Options& o) {
 // One colour per signal, used for its graph everywhere.
 constexpr ImU32 kColCpu = IM_COL32(255, 140, 60, 255), kColMem = IM_COL32(190, 110, 255, 255),
                 kColCtxt = IM_COL32(90, 200, 255, 255), kColFaults = IM_COL32(255, 215, 80, 255),
-                kColDisk = IM_COL32(255, 90, 90, 255), kColTree = IM_COL32(110, 230, 150, 255);
+                kColDisk = IM_COL32(255, 90, 90, 255), kColTree = IM_COL32(110, 230, 150, 255),
+                kColNet = IM_COL32(120, 160, 255, 255);
 
 // Fixed-length history for the plots; ImGui reads it as a circular buffer via values_offset.
 struct History {
@@ -175,7 +176,7 @@ void drum_ui(const char* title, const char* id, std::atomic<float>& vol, std::at
 
 // Written by the sampler thread, read by the GUI thread.
 struct Shared {
-    std::atomic<float> cpu{0}, mem{0}, tree_cpu{0}, tree_mem{0}, ctxt{0}, faults{0}, sectors{0};
+    std::atomic<float> cpu{0}, mem{0}, tree_cpu{0}, tree_mem{0}, ctxt{0}, faults{0}, sectors{0}, net{0};
     std::atomic<int> tree_procs{0}, ncores{0};
     std::array<std::atomic<float>, kMaxCores> cores{};
     std::atomic<bool> psi_ok{true};
@@ -237,7 +238,7 @@ struct CoreHeat {
 struct Ui {
     Metrics m;
     CoreHeat core_heat;
-    History cpu_h, mem_h, tree_cpu_h, tree_mem_h, ctxt_h, faults_h, disk_h;
+    History cpu_h, mem_h, tree_cpu_h, tree_mem_h, ctxt_h, faults_h, disk_h, net_h;
     Vis vis;
     bool fast = false;  // the visualizer tab is open: redraw at ~30 fps instead of 10
     int select_tab = -1;  // tab to force on the next frame (from --tab), -1 = none
@@ -382,6 +383,8 @@ void monitor_tab(Shared& sh, Ui& ui) {
     ui.faults_h.plot_auto("##faults", overlay, kColFaults);
     std::snprintf(overlay, sizeof overlay, "Disk %.0f KB/s", m.sectors / 2.0);
     ui.disk_h.plot_auto("##disk", overlay, kColDisk);
+    std::snprintf(overlay, sizeof overlay, "Network %.0f KB/s", m.net / 1024.0);
+    ui.net_h.plot_auto("##net", overlay, kColNet);
 
     ImGui::SeparatorText("Follow a process tree");
     if (ImGui::InputTextWithHint("##follow", "process name (e.g. ninja) or PID", ui.follow, sizeof ui.follow)) {
@@ -462,8 +465,9 @@ void sound_tab(Params& p, const Metrics& m, bool audio_running) {
     drum_ui("Hi-hat: context switches", "##hat", p.hat_vol, p.hat_thresh, m.ctxt, "/s", 100.f, 1e6f);
     drum_ui("Tick: page faults", "##tick", p.tick_vol, p.tick_thresh, m.faults, "/s", 100.f, 1e6f);
     drum_ui("Kick: disk I/O", "##kick", p.kick_vol, p.kick_thresh, m.sectors / 2.f, " KB/s", 1.f, 1e5f, 0.5f);
+    drum_ui("Rain: network", "##net", p.net_vol, p.net_thresh, m.net / 1024.f, " KB/s", 1.f, 1e6f, 1.f / 1024);
     slider("Stereo width", p.drum_width, 0.f, 1.f);
-    ImGui::TextDisabled("Hi-hat to the right, tick to the left, kick in the centre; chord notes spread across.");
+    ImGui::TextDisabled("Hi-hat to the right, tick to the left, kick in the centre; chord notes and rain spread across.");
 
     ImGui::Spacing();
     if (ImGui::Button("Reset sound settings")) reset_settings(p);
@@ -751,6 +755,7 @@ int main(int argc, char** argv) {
             s.ctxt = static_cast<float>(ev.ctxt);
             s.faults = static_cast<float>(ev.faults);
             s.sectors = static_cast<float>(ev.sectors);
+            s.net = static_cast<float>(ev.net);
 
             // Replay: play recorded samples instead of live ones. Live sampling above keeps running so
             // the counters' deltas stay fresh for when replay ends.
@@ -798,6 +803,7 @@ int main(int argc, char** argv) {
             sh.ctxt = s.ctxt;
             sh.faults = s.faults;
             sh.sectors = s.sectors;
+            sh.net = s.net;
             sh.ncores = s.ncores;
             for (int i = 0; i < kMaxCores; ++i) sh.cores[i] = s.cores[i];
             sh.tree_procs = t.procs;
@@ -843,7 +849,7 @@ int main(int argc, char** argv) {
 
         if (const auto seq = sh.seq.load(std::memory_order_acquire); seq != ui.seen) {
             ui.seen = seq;
-            ui.m = {sh.cpu, sh.mem, sh.tree_cpu, sh.tree_mem, sh.ctxt, sh.faults, sh.sectors};
+            ui.m = {sh.cpu, sh.mem, sh.tree_cpu, sh.tree_mem, sh.ctxt, sh.faults, sh.sectors, sh.net};
             ui.m.ncores = sh.ncores;
             for (int i = 0; i < kMaxCores; ++i) ui.m.cores[i] = sh.cores[i];
             ui.core_heat.add(ui.m);
@@ -854,6 +860,7 @@ int main(int argc, char** argv) {
             ui.ctxt_h.add(ui.m.ctxt);
             ui.faults_h.add(ui.m.faults);
             ui.disk_h.add(ui.m.sectors / 2.f);
+            ui.net_h.add(ui.m.net / 1024.f);
         }
 
         ImGui_ImplOpenGL3_NewFrame();

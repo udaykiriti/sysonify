@@ -16,6 +16,7 @@ struct Metrics {
 
     // Event rates per second (not 0..1); they drive the percussion.
     float ctxt = 0, faults = 0, sectors = 0;
+    float net = 0;  // network bytes/s, received + sent, over physical NICs
 
     // Per-core load 0..1 for cores 0..ncores-1 (offline cores read 0). Live only: recordings don't store it.
     int ncores = 0;
@@ -53,8 +54,9 @@ struct Params {
     std::atomic<float> hat_vol{0.15f}, hat_thresh{20000.f};    // context switches/s
     std::atomic<float> tick_vol{0.15f}, tick_thresh{2000.f};   // page faults/s
     std::atomic<float> kick_vol{0.3f}, kick_thresh{200.f};     // disk sectors/s (200 = 100 KB/s)
+    std::atomic<float> net_vol{0.15f}, net_thresh{32768.f};    // network bytes/s (32 KB/s)
     std::atomic<float> chord_vol{0.12f};  // core chord: one pentatonic note per CPU core
-    std::atomic<float> drum_width{0.6f};  // 0 = all drums centred; 1 = hi-hat hard right, tick hard left
+    std::atomic<float> drum_width{0.6f};  // 0 = all drums centred; 1 = hi-hat hard right, tick hard left, rain drops spread full width
 };
 static_assert(std::atomic<float>::is_always_lock_free && std::atomic<int>::is_always_lock_free);
 

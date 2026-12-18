@@ -12,12 +12,15 @@ int main() {
     a.kick_thresh = 1234.f;
     a.drone_src = kSrcTreeCpu;
     a.chord_vol = 0.07f;
+    a.net_vol = 0.21f;
+    a.net_thresh = 5e5f;
     std::stringstream ss;
     save_settings(a, "ninja", ss);
     Params b;
     std::string follow;
     load_settings(b, follow, ss);
     assert(b.tone_vol == 0.33f && b.kick_thresh == 1234.f && b.drone_src == kSrcTreeCpu && b.chord_vol == 0.07f && follow == "ninja");
+    assert(b.net_vol == 0.21f && b.net_thresh == 5e5f);
 
     // Hand-edited or corrupt files: clamp to ranges, skip garbage, keep current values.
     Params c;
@@ -32,6 +35,7 @@ int main() {
         "no equals sign\n"
         "# tone_octaves=1\n"     // comment
         "chord_vol=-3\n"        // clamped to 0
+        "net_thresh=1\n"        // clamped to 1 KB/s
         "hat_vol=0.05\r\n");     // CRLF ok
     load_settings(c, f2, bad);
     const Params def;
@@ -40,7 +44,7 @@ int main() {
     assert(c.drone_gain == def.drone_gain.load());
     assert(c.tone_src == def.tone_src.load() && c.drone_src == def.drone_src.load());
     assert(c.tone_octaves == def.tone_octaves.load());
-    assert(c.hat_vol == 0.05f && c.chord_vol == 0.f);
+    assert(c.hat_vol == 0.05f && c.chord_vol == 0.f && c.net_thresh == 1024.f);
     assert(f2 == "keep");
 
     // Over-long follow value is cut to what the GUI box holds.

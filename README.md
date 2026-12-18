@@ -46,6 +46,7 @@ the spectrogram shows the tone rising with CPU and a kick drum on each burst of 
 | **Tick** (left) | Page faults/s | `/proc/vmstat` `pgfault` |
 | **Kick** (centre) | Disk I/O | `/proc/diskstats` |
 | **Core chord** | Load of each CPU core | `/proc/stat` `cpuN` |
+| **Rain** (scattered) | Network traffic, rx+tx | `/proc/net/dev` |
 
 Each sound can be driven by any of the machine-wide metrics or by the **followed process tree**: its share
 of the CPU or its RAM. The drums are silent below a threshold you set, then add 4 hits/s each time the rate
@@ -70,10 +71,12 @@ Both lines are real readings:
 
 ## Features
 
-- **Monitor:** 30-second graphs of CPU, memory stall, context switches, page faults and disk, plus a
+- **Monitor:** 30-second graphs of CPU, memory stall, context switches, page faults, disk and network, plus a
   **per-core heat strip** (one row per core).
 - **Core chord:** every CPU core plays a soft note from a pentatonic scale in the drone's key, spread
   across the stereo field. A busy machine becomes a chord; an idle one goes quiet.
+- **Network rain:** traffic on physical network cards (not `lo`, Docker, VM bridges or VPN tunnels,
+  which would count it twice) plays as soft, randomly pitched drops. Silent below 32 KB/s by default.
 - **Follow a process tree** by name or PID (`ninja`, `make`, `cargo`, `1234`) with a live
   **top-processes table**. It waits for a match, so you can set it up before starting the build.
 - **Visualizer:** waveform, a 64-band spectrum, a 12-second spectrogram and lights that flash on each drum
@@ -188,13 +191,14 @@ Convert a screenshot with `magick shot.ppm shot.png`.
 Recordings go to `~/sysonify-recordings/session-YYYYmmdd-HHMMSS.csv`, one row per 100 ms:
 
 ```csv
-t,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors
-0,0.025,0,0,0,9337,602,0
-0.1,0.361,0,0.329,0.099,8447,2625,0
+t,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors,net
+0,0.025,0,0,0,9337,602,0,5120
+0.1,0.361,0,0.329,0.099,8447,2625,0,7680
 ```
 
 `cpu`, `mem`, `tree_cpu` and `tree_mem` are fractions from 0 to 1. `ctxt` and `faults` are per second.
-`sectors` is 512-byte disk sectors per second. **Export WAV** renders a recording with your current
+`sectors` is 512-byte disk sectors per second, `net` is network bytes per second. Older recordings
+without the `net` column still load. **Export WAV** renders a recording with your current
 settings, at 48 kHz stereo, next to the CSV.
 </details>
 

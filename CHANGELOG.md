@@ -110,3 +110,10 @@ plain, under ASan+UBSan and under TSan. Work done by a parallel agent; reviewed 
 gaps and out-of-range names, 64-bit-max counters, 64 KB lines). The concurrency pipeline test sends changing
 per-core loads and changes the chord settings while rendering, so the chord runs under TSan. No new bugs.
 Work done by a parallel agent; reviewed and merged here.
+
+## 24. Network traffic: rain voice, Network graph, `net` column
+`/proc/net/dev` rx+tx on physical cards only (cards with `/sys/class/net/<if>/device`; loopback and virtual
+interfaces would double-count). Interfaces appearing, disappearing or resetting add nothing for that tick. The
+"rain" voice: band-passed noise drops at random pitch and pan, density by the drum law above a threshold
+(default 32 KB/s). Monitor tab graph. Recordings gain a last `net` column; 8-column files still load.
+Work done by a parallel agent; reviewed and merged here.

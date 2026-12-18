@@ -7,7 +7,7 @@ simple: **the audio thread never waits**. It takes no locks, allocates no memory
 ```mermaid
 flowchart LR
     subgraph kernel["Linux"]
-        P1["/proc/stat<br/>/proc/vmstat<br/>/proc/diskstats"]
+        P1["/proc/stat<br/>/proc/vmstat<br/>/proc/diskstats<br/>/proc/net/dev"]
         P2["/proc/pressure/memory"]
         P3["/proc/#lt;pid#gt;/stat"]
     end
@@ -63,6 +63,9 @@ and offline **Export WAV** both call it, so an export sounds exactly like what y
   arrive at irregular moments like real events, not on a grid. A random-number generator that never
   allocates provides the noise and the timing.
   `hits_per_sec = min(25, 4 × log2(rate / threshold))` above the threshold.
+- **Rain:** network bytes/s (rx + tx from `/proc/net/dev`, physical NICs only) on the same Poisson law.
+  Each drop is noise through a band-pass at a random 2.5–6 kHz, 20 ms long, panned at random across the
+  stereo width. Interfaces that appear, vanish or reset between samples add nothing, so there are no spikes.
 - **Core chord:** one sine per CPU core (up to 64), on a major pentatonic scale two octaves above the
   drone root, an octave every 5 cores. Level is load², swelling over 400 ms, scaled by 1/√cores; notes are
   spread across the stereo width. Per-core load travels in `Metrics` (live only, not in recordings).

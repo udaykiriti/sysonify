@@ -31,6 +31,11 @@ struct Synth {
         double env = 0, phase = 0, t = 0;
     } hat, tick, kick;
     double hat_prev_noise = 0;
+    // Rain (network): each drop is a burst of noise through its own band-pass (pitch and pan per drop).
+    struct Drop {
+        double env = 0, b0 = 0, a1 = 0, a2 = 0, x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        PanGains pan{1, 1};
+    } drop;
     std::uint64_t rng = 0x9E3779B97F4A7C15ULL;
 
     double rand01() {  // xorshift64: no locks, no allocation, fine for noise and timing jitter
@@ -72,6 +77,9 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
     const double kick_decay = std::exp(-1.0 / (0.15 * sr));
     const double width = p.drum_width.load(std::memory_order_relaxed);
     const PanGains hat_pan = pan_gains(0.5 + 0.5 * width), tick_pan = pan_gains(0.5 - 0.5 * width);
+    const double net_vol = p.net_vol.load(std::memory_order_relaxed);
+    const double net_p = hits_per_sec(s.last.net, p.net_thresh.load(std::memory_order_relaxed)) / sr;
+    const double drop_decay = std::exp(-1.0 / (0.02 * sr));
 
     // Core chord, in the drone's key two octaves up. Notes spread left to right by core number; each
     // note's level is its core's load squared (idle cores fall silent), scaled so a full chord stays soft.
@@ -143,6 +151,28 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
             s.kick.env *= kick_decay;
         }
 
+        // Rain (network): noise band-passed at a random 2.5-6 kHz (Q 4), 20 ms decay, panned at random
+        // across the stereo width, so drops patter all around instead of sitting on one beat.
+        double drop_l = 0, drop_r = 0;
+        if (s.rand01() < net_p) {
+            const double w0 = kTwoPi * (2500.0 + 3500.0 * s.rand01()) / sr, alpha = std::sin(w0) / (2 * 4.0);
+            const double a0 = 1 + alpha;  // RBJ band-pass, 0 dB peak: b = {alpha, 0, -alpha}
+            s.drop.b0 = alpha / a0;
+            s.drop.a1 = -2 * std::cos(w0) / a0;
+            s.drop.a2 = (1 - alpha) / a0;
+            s.drop.pan = pan_gains(0.5 + width * (s.rand01() - 0.5));
+            s.drop.env = 0.6 + 0.4 * s.rand01();  // uneven drops
+        }
+        if (s.drop.env > 1e-4) {
+            const double x = s.rand01() * 2 - 1;
+            const double y = s.drop.b0 * (x - s.drop.x2) - s.drop.a1 * s.drop.y1 - s.drop.a2 * s.drop.y2;
+            s.drop.x2 = s.drop.x1, s.drop.x1 = x, s.drop.y2 = s.drop.y1, s.drop.y1 = y;
+            const double d = net_vol * s.drop.env * 3.0 * y;  // x3: a narrow band keeps little of the noise
+            drop_l = d * s.drop.pan.l;
+            drop_r = d * s.drop.pan.r;
+            s.drop.env *= drop_decay;
+        }
+
         double chord_l = 0, chord_r = 0;
         for (int k = 0; k < s.chord_n; ++k) {
             s.chord_amp[k] += (chord_target[k] - s.chord_amp[k]) * chord_glide;
@@ -155,8 +185,8 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
         }
 
         // Soft clip each side: stacked voices never hard-clip.
-        const auto l = static_cast<float>(std::tanh(v + hat_out * hat_pan.l + tick_out * tick_pan.l + chord_l));
-        const auto r = static_cast<float>(std::tanh(v + hat_out * hat_pan.r + tick_out * tick_pan.r + chord_r));
+        const auto l = static_cast<float>(std::tanh(v + hat_out * hat_pan.l + tick_out * tick_pan.l + chord_l + drop_l));
+        const auto r = static_cast<float>(std::tanh(v + hat_out * hat_pan.r + tick_out * tick_pan.r + chord_r + drop_r));
         const float mono = 0.5f * (l + r);
         if (s.tap) s.tap->write(mono);
         if (channels == 1) {
