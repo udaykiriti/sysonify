@@ -273,15 +273,7 @@ Development history is in [CHANGELOG.md](CHANGELOG.md), one numbered entry per s
 
 ## Roadmap
 
-- [x] Tone, drone and drums driven by `/proc`
-- [x] Follow a process tree, with a top-processes table
-- [x] Visualizers: waveform, spectrum, spectrogram
-- [x] Record, replay and WAV export
-- [ ] **eBPF backend:** per-event timing and per-process attribution for the drums, in a small privileged
-  helper with `CAP_BPF`
-- [x] X11 window support (switched on automatically when its headers are installed)
-- [x] Installable: launcher entry, icon, man page; CI on GCC and Clang
-- [x] Per-core chord, network rain, OSC output; sanitizer CI and a render benchmark
+See [docs/ROADMAP.md](docs/ROADMAP.md) for what is done and what is planned.
 
 ## License
 

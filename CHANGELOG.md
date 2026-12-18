@@ -141,3 +141,6 @@ Work done by a parallel agent; reviewed and merged here.
 ## 28. First release, v0.1.0
 Tagged and published by the release workflow on its first run: AppImage, tarball and SHA256SUMS. Checked by
 downloading: checksums match, and the Ubuntu-built AppImage runs on openSUSE. README gains a Download section.
+
+## 29. Roadmap moves to docs/
+The roadmap is now `docs/ROADMAP.md`, split into Done and Planned; the README links to it.
