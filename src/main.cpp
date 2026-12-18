@@ -18,6 +18,7 @@
 #include <thread>
 
 #include <GLFW/glfw3.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 #include "cpu.hpp"
@@ -588,7 +589,10 @@ int main() {
                 st.tree_procs = t.procs;
                 st.recording = rec.is_open();
                 st.replaying = replay != nullptr;
-                std::printf("\r%s\x1b[K", format_status(st).c_str());  // \x1b[K clears leftovers of a longer line
+                winsize ws{};
+                const int cols = ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 ? ws.ws_col : 0;  // re-read: resizes
+                // \x1b[K clears leftovers of a longer line
+                std::printf("\r%s\x1b[K", fit_width(format_status(st), cols).c_str());
                 std::fflush(stdout);
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(100));

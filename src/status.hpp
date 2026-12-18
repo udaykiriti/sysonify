@@ -41,3 +41,10 @@ inline std::string format_status(const StatusInfo& s) {
 #undef add
     return buf;
 }
+
+// Cut to `cols` so the line never wraps: \r only returns to the start of the last row, so a wrapped
+// status line would leave a stale copy behind on every update. cols <= 0 means unknown: no cut.
+inline std::string fit_width(std::string line, int cols) {
+    if (cols > 1 && line.size() >= static_cast<std::size_t>(cols)) line.resize(static_cast<std::size_t>(cols - 1));
+    return line;
+}

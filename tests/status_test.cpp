@@ -31,5 +31,11 @@ int main() {
     s = format_status(i);
     assert(s.size() < 256);
 
+    // Width: cut to one less than the terminal (the cursor needs a cell), untouched if it fits.
+    assert(fit_width("abcdef", 4) == "abc");
+    assert(fit_width("abc", 80) == "abc");
+    assert(fit_width("abc", 0) == "abc");    // unknown width
+    assert(fit_width("abc", -1) == "abc");
+
     std::puts("status_test: ok");
 }

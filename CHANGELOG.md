@@ -45,3 +45,7 @@ Re-read only tree members and new PIDs each tick, full rescan once a second (~1 
 ## 12. Terminal status line; hi-hat no longer triggered by sysonify itself
 Live numbers in the terminal (only when stdout is a TTY). Default hi-hat threshold 3000 → 20000/s,
 above the ~10k/s context switches the running app causes. Test: `status_test`.
+
+## 13. Git, and a status line that fits narrow terminals
+Project under git (one numbered commit per entry from here on). The status line is cut to the terminal's
+width, re-read each update, so a narrow or resized terminal no longer fills with stale copies.
