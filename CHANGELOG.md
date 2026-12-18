@@ -1,0 +1,47 @@
+# sysonify changelog
+
+Hear your machine: system activity turned into sound, with a GUI to map, watch, record and export it.
+One numbered entry per step or iteration. Build with `cmake --build build -j4`; test with `ctest --test-dir build`.
+
+## 1. Sine tone follows CPU load
+miniaudio playback; pitch 110–880 Hz from `/proc/stat`, 50 ms glide.
+
+## 2. Lock-free ring between sampler and audio thread
+`SpscRing` (single producer, single consumer); the audio thread never locks or allocates. Test: `ring_test`.
+
+## 3. Memory-pressure drone
+PSI `/proc/pressure/memory` stall fraction drives a detuned low drone. Test: `psi_test`.
+
+## 4. ImGui mapping panel
+GLFW (Wayland) + Dear ImGui window: pick a metric per sound, sliders, live graphs. Sampling on its own
+thread so sound continues while the window is hidden. Test: `mapping_test`.
+
+## 5. Per-process mode
+Follow a process tree by name or PID: its CPU share and RAM become sound sources. Test: `proctree_test`.
+
+## 6. Percussion from system events
+Hi-hat = context switches, tick = page faults, kick = disk I/O, from `/proc` counters (eBPF blocked:
+needs `libbpf-devel`, `bpftool` and CAP_BPF). Soft clipping on the mix. Test: `events_test`.
+
+## 7. Record, replay, WAV export
+Sessions saved as CSV every 100 ms; replay through the synth; offline render to 48 kHz WAV. Synth moved to
+`synth.hpp` so live and export share code. Test: `recording_test`.
+
+## 8. Bug fixes and a faster scan
+Fixed: two recordings in the same second overwrote each other; hidden scrollbar cut off controls.
+`/proc` scan ~2x faster (raw `read`, `from_chars`). GUI waits for events instead of polling at vsync.
+
+## 9. Saved settings, reset, clean shutdown
+Settings in `~/.config/sysonify/settings.ini` (atomic write, values validated on load).
+Ctrl+C/kill now close recordings and save settings. Test: `settings_test`.
+
+## 10. Tabs, visualizers, top processes
+Monitor / Sound / Visualizer / Session tabs. Oscilloscope, spectrum, 12 s spectrogram and drum lights
+from the real audio output; event-rate graphs; top-8 table for the followed tree. Test: `scope_test`.
+
+## 11. Follow mode ~4x cheaper
+Re-read only tree members and new PIDs each tick, full rescan once a second (~1 ms vs ~4 ms per sample).
+
+## 12. Terminal status line; hi-hat no longer triggered by sysonify itself
+Live numbers in the terminal (only when stdout is a TTY). Default hi-hat threshold 3000 → 20000/s,
+above the ~10k/s context switches the running app causes. Test: `status_test`.

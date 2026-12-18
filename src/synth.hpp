@@ -1,0 +1,129 @@
+#pragma once
+// The sound engine: metrics in, audio samples out.
+#include <cmath>
+#include <cstdint>
+#include <numbers>
+
+#include "mapping.hpp"
+#include "scope.hpp"
+#include "spsc_ring.hpp"
+
+constexpr double kTwoPi = 2.0 * std::numbers::pi;
+
+struct Synth {
+    explicit Synth(const Params& p) : params(p) {}
+    SpscRing<Metrics, 64> in;  // live mode: latest metrics from the sampler thread
+    const Params& params;      // read with relaxed loads; the GUI may change them at any time
+    double sample_rate = 48000.0;
+    Metrics last;  // metrics being played; render() thread only
+    ScopeTap* tap = nullptr;  // if set, every output frame is copied here for the visualizers
+    HitCounters hits;         // drum triggers, read by the GUI
+
+    double hz = 110.0, phase = 0.0;  // tone
+    double drone = 0.0;              // drone intensity 0..1, smoothed
+    double drone_phase[3] = {0, 0, 0};
+
+    // Percussion. Each voice fires at random moments (Poisson) at a density set by an event rate.
+    struct Drum {
+        double env = 0, phase = 0, t = 0;
+    } hat, tick, kick;
+    double hat_prev_noise = 0;
+    std::uint64_t rng = 0x9E3779B97F4A7C15ULL;
+
+    double rand01() {  // xorshift64: no locks, no allocation, fine for noise and timing jitter
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        return static_cast<double>(rng >> 11) * 0x1.0p-53;
+    }
+};
+
+// One-pole smoothing coefficient for a time constant in seconds.
+inline double glide_coef(double seconds, double sr) { return 1.0 - std::exp(-1.0 / (seconds * sr)); }
+
+// Render `frames` interleaved frames of `channels` from s.last. Real-time safe: no locks, no allocation.
+// Used by the live audio callback and by offline WAV export, so both sound the same.
+inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t channels) {
+    const auto& p = s.params;
+    const double tone_vol = p.tone_vol.load(std::memory_order_relaxed);
+    const double target_hz = tone_hz(p.tone_base_hz.load(std::memory_order_relaxed),
+                                     p.tone_octaves.load(std::memory_order_relaxed),
+                                     metric(s.last, p.tone_src.load(std::memory_order_relaxed)));
+    const double drone_vol = p.drone_vol.load(std::memory_order_relaxed);
+    const double drone_base = p.drone_base_hz.load(std::memory_order_relaxed);
+    const double target_drone = drone_level(p.drone_gain.load(std::memory_order_relaxed),
+                                            metric(s.last, p.drone_src.load(std::memory_order_relaxed)));
+
+    const double tone_glide = glide_coef(0.05, s.sample_rate);  // no clicks on pitch change
+    const double drone_glide = glide_coef(0.3, s.sample_rate);  // swell, don't jump
+
+    const double sr = s.sample_rate;
+    const double hat_vol = p.hat_vol.load(std::memory_order_relaxed);
+    const double tick_vol = p.tick_vol.load(std::memory_order_relaxed);
+    const double kick_vol = p.kick_vol.load(std::memory_order_relaxed);
+    const double hat_p = hits_per_sec(s.last.ctxt, p.hat_thresh.load(std::memory_order_relaxed)) / sr;
+    const double tick_p = hits_per_sec(s.last.faults, p.tick_thresh.load(std::memory_order_relaxed)) / sr;
+    const double kick_p = hits_per_sec(s.last.sectors, p.kick_thresh.load(std::memory_order_relaxed)) / sr;
+    const double hat_decay = std::exp(-1.0 / (0.03 * sr));
+    const double tick_decay = std::exp(-1.0 / (0.006 * sr));
+    const double kick_decay = std::exp(-1.0 / (0.15 * sr));
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        s.hz += (target_hz - s.hz) * tone_glide;
+        s.drone += (target_drone - s.drone) * drone_glide;
+
+        double v = tone_vol * std::sin(kTwoPi * s.phase);
+        s.phase += s.hz / s.sample_rate;
+        s.phase -= std::floor(s.phase);
+
+        if (s.drone > 1e-4) {
+            // Root, root detuned wider as intensity rises, and a fifth.
+            const double freqs[3] = {drone_base, drone_base * (1.0 + 0.03 * s.drone), drone_base * 1.5};
+            double d = 0;
+            for (int k = 0; k < 3; ++k) {
+                d += std::sin(kTwoPi * s.drone_phase[k]);
+                s.drone_phase[k] += freqs[k] / s.sample_rate;
+                s.drone_phase[k] -= std::floor(s.drone_phase[k]);
+            }
+            v += drone_vol * s.drone * d / 3.0;
+        }
+
+        // Hi-hat (context switches): high-passed noise, 30 ms decay.
+        if (s.rand01() < hat_p) {
+            s.hat.env = 1;
+            s.hits.hat.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (s.hat.env > 1e-4) {
+            const double noise = s.rand01() * 2 - 1;
+            v += hat_vol * s.hat.env * 0.5 * (noise - s.hat_prev_noise);
+            s.hat_prev_noise = noise;
+            s.hat.env *= hat_decay;
+        }
+        // Tick (page faults): 2.5 kHz blip, 6 ms decay.
+        if (s.rand01() < tick_p) {
+            s.tick = {1, 0, 0};
+            s.hits.tick.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (s.tick.env > 1e-4) {
+            v += tick_vol * s.tick.env * std::sin(kTwoPi * s.tick.phase);
+            s.tick.phase += 2500.0 / sr;
+            s.tick.phase -= std::floor(s.tick.phase);
+            s.tick.env *= tick_decay;
+        }
+        // Kick (disk I/O): sine sweeping 120 -> 45 Hz, 150 ms decay.
+        if (s.rand01() < kick_p) {
+            s.kick = {1, 0, 0};
+            s.hits.kick.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (s.kick.env > 1e-4) {
+            v += kick_vol * s.kick.env * std::sin(kTwoPi * s.kick.phase);
+            s.kick.phase += (45.0 + 75.0 * std::exp(-s.kick.t / 0.03)) / sr;
+            s.kick.phase -= std::floor(s.kick.phase);
+            s.kick.t += 1.0 / sr;
+            s.kick.env *= kick_decay;
+        }
+
+        const auto f = static_cast<float>(std::tanh(v));  // soft clip: stacked voices never hard-clip
+        if (s.tap) s.tap->write(f);
+        for (std::uint32_t c = 0; c < channels; ++c) *buf++ = f;
+    }
+}

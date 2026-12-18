@@ -1,0 +1,86 @@
+// Self-check for recording round-trip, rejection of bad files, the synth, and WAV export.
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <sstream>
+#include <unistd.h>
+
+#include "recording.hpp"
+
+int main() {
+    // Round-trip.
+    std::stringstream csv;
+    csv << kCsvHeader << '\n';
+    const Metrics a{0.5f, 0.1f, 0.2f, 0.05f, 4000, 3000, 250};
+    write_row(csv, 0.0, a);
+    write_row(csv, 0.1, {});
+    std::string err;
+    auto rec = parse_recording(csv, err);
+    assert(rec && rec->size() == 2);
+    assert((*rec)[0].cpu == 0.5f && (*rec)[0].ctxt == 4000 && (*rec)[0].sectors == 250 && (*rec)[1].cpu == 0);
+
+    // Bad input is rejected with a line number, never half-loaded.
+    auto bad = [&](const char* text) {
+        std::stringstream s(text);
+        err.clear();
+        const bool rejected = !parse_recording(s, err);
+        return rejected && !err.empty();
+    };
+    assert(bad(""));
+    assert(bad("t,cpu\n0,0.5\n"));                       // too few columns
+    assert(bad("0,1,1,1,1,1,1,1,1\n"));                  // too many
+    assert(bad("0,abc,0,0,0,0,0,0\n"));                  // not a number
+    assert(bad("0,0.5x,0,0,0,0,0,0\n"));                 // trailing junk
+    assert(bad("0,nan,0,0,0,0,0,0\n"));                  // NaN
+    assert(bad("0,-1,0,0,0,0,0,0\n"));                   // negative
+    assert(err.find("line 1") != std::string::npos);
+
+    // Ratios above 1 are clamped, CRLF line endings accepted.
+    std::stringstream big("0,7,0,0,0,0,0,0\r\n");
+    rec = parse_recording(big, err);
+    assert(rec && (*rec)[0].cpu == 1.0f);
+
+    // Synth: busy metrics produce sound, bounded by the soft clip, never NaN.
+    Params p;
+    Synth s(p);
+    s.last = {1, 1, 1, 1, 1e7f, 1e7f, 1e7f};  // everything maxed: all voices fire
+    std::vector<float> buf(48000 * 2);
+    render(s, buf.data(), 48000, 2);
+    double peak = 0;
+    for (float x : buf) {
+        assert(std::isfinite(x) && std::fabs(x) <= 1.0f);
+        peak = std::max(peak, static_cast<double>(std::fabs(x)));
+    }
+    assert(peak > 0.1);
+    assert(buf[0] == buf[1]);  // channels carry the same signal
+
+    // WAV export: 3 samples -> 0.3 s; file size = 44+ header bytes + 14400 frames * 2 ch * 4 B.
+    std::string tmpl = (std::filesystem::temp_directory_path() / "sysonify_test_XXXXXX.wav").string();
+    char* path = tmpl.data();
+    const int fd = mkstemps(path, 4);
+    assert(fd >= 0);
+    close(fd);
+    std::vector<Metrics> three(3, a);
+    std::atomic<float> progress{0};
+    assert(export_wav(three, p, path, &progress).empty());
+    assert(progress == 1.0f);
+    const auto size = std::filesystem::file_size(path);
+    assert(size >= 14400u * 2 * 4 && size < 14400u * 2 * 4 + 200);
+    std::remove(path);
+
+    assert(!export_wav(three, p, "/nonexistent-dir/x.wav").empty());
+
+    // unique_path never hands out a name that is already taken.
+    const auto stem = (std::filesystem::temp_directory_path() / ("sysonify_uniq_" + std::to_string(getpid()))).string();
+    assert(unique_path(stem, ".csv") == stem + ".csv");
+    std::ofstream(stem + ".csv") << "x";
+    assert(unique_path(stem, ".csv") == stem + "-1.csv");
+    std::ofstream(stem + "-1.csv") << "x";
+    assert(unique_path(stem, ".csv") == stem + "-2.csv");
+    assert(wav_path_for(stem + ".csv") == stem + ".wav");
+    std::ofstream(stem + ".wav") << "x";
+    assert(wav_path_for(stem + ".csv") == stem + "-1.wav");
+    for (const char* e : {".csv", "-1.csv", ".wav"}) std::remove((stem + e).c_str());
+
+    std::puts("recording_test: ok");
+}

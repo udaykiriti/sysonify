@@ -1,0 +1,647 @@
+// sysonify: hear your machine.
+// A sampler thread reads metrics every 100 ms and pushes them through a lock-free ring to the audio
+// callback. Sound settings are atomics the GUI writes and the audio thread reads. The audio thread
+// never locks or allocates.
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <csignal>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <vector>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#include <GLFW/glfw3.h>
+#include <unistd.h>
+
+#include "cpu.hpp"
+#include "events.hpp"
+#include "imgui.h"
+#include "imgui_impl_glfw.h"
+#include "imgui_impl_opengl3.h"
+#include "mapping.hpp"
+#include "miniaudio.h"
+#include "proctree.hpp"
+#include "psi.hpp"
+#include "recording.hpp"
+#include "settings.hpp"
+#include "status.hpp"
+#include "synth.hpp"
+
+namespace {
+
+void audio_callback(ma_device* dev, void* out, const void*, ma_uint32 frames) {
+    auto& s = *static_cast<Synth*>(dev->pUserData);
+    while (auto m = s.in.pop()) s.last = *m;  // keep the latest
+    render(s, static_cast<float*>(out), frames, dev->playback.channels);
+}
+
+// Fixed-length history for the plots; ImGui reads it as a circular buffer via values_offset.
+struct History {
+    static constexpr int kLen = 300;  // 30 s at 100 ms
+    std::array<float, kLen> v{};
+    int next = 0;
+    void add(float x) {
+        v[next] = x;
+        next = (next + 1) % kLen;
+    }
+    void plot(const char* label, const char* overlay) const {
+        ImGui::PlotLines(label, v.data(), kLen, next, overlay, 0.f, 1.f, ImVec2(-1, 60));
+    }
+    // For rates with no natural maximum: scale to the largest value currently on screen.
+    void plot_auto(const char* label, const char* overlay) const {
+        const float hi = std::max(1.f, *std::max_element(v.begin(), v.end()));
+        ImGui::PlotLines(label, v.data(), kLen, next, overlay, 0.f, hi * 1.1f, ImVec2(-1, 45));
+    }
+};
+
+void source_combo(const char* label, std::atomic<int>& src) {
+    int s = src.load();
+    if (ImGui::Combo(label, &s, kSourceNames, kSrcCount)) src.store(s);
+}
+
+void slider(const char* label, std::atomic<float>& a, float lo, float hi, const char* fmt = "%.2f",
+            ImGuiSliderFlags flags = 0) {
+    float v = a.load();
+    if (ImGui::SliderFloat(label, &v, lo, hi, fmt, flags)) a.store(v);
+}
+
+// One drum's controls. `scale` converts the threshold to the display unit (sectors -> KB).
+void drum_ui(const char* title, const char* id, std::atomic<float>& vol, std::atomic<float>& thresh, float now,
+             const char* unit, float lo, float hi, float scale = 1.f) {
+    ImGui::Text("%s: %.0f%s -> %.1f hits/s", title, now, unit, hits_per_sec(now / scale, thresh) );
+    ImGui::PushID(id);
+    slider("Volume", vol, 0.f, 0.5f);
+    float t = thresh.load() * scale;
+    char fmt[32];
+    std::snprintf(fmt, sizeof fmt, "%%.0f%s", unit);
+    if (ImGui::SliderFloat("Threshold", &t, lo, hi, fmt, ImGuiSliderFlags_Logarithmic)) thresh.store(t / scale);
+    ImGui::PopID();
+}
+
+// Written by the sampler thread, read by the GUI thread.
+struct Shared {
+    std::atomic<float> cpu{0}, mem{0}, tree_cpu{0}, tree_mem{0}, ctxt{0}, faults{0}, sectors{0};
+    std::atomic<int> tree_procs{0};
+    std::atomic<bool> psi_ok{true};
+    std::atomic<unsigned> seq{0};
+
+    std::atomic<bool> record_failed{false};
+    std::atomic<float> record_secs{0};
+    std::atomic<int> replay_pos{0}, replay_len{0};
+
+    std::mutex mu;  // guards the fields below; the sampler is not real-time, so a mutex is fine
+    std::string follow;       // process name or PID to follow; empty = off
+    std::string record_path;  // non-empty = append each sample to this CSV
+    std::shared_ptr<const std::vector<Metrics>> replay;  // non-null = play this instead of live metrics
+    std::vector<TopProc> top;                            // busiest processes in the followed tree
+};
+
+// Visualizer state, GUI thread only.
+struct Vis {
+    static constexpr std::size_t kFft = 4096;  // ~85 ms at 48 kHz; 11.7 Hz per bin
+    // 160 x 64 cells = ~41k vertices: stays under ImGui's 16-bit index limit (65535) on any GL driver.
+    static constexpr int kBands = 64, kCols = 160;
+    static constexpr float kLoHz = 30.f, kHiHz = 12000.f, kFloorDb = -90.f;
+
+    const ScopeTap* tap = nullptr;
+    const HitCounters* hits = nullptr;
+    float sample_rate = 48000.f;
+
+    std::vector<float> samples = std::vector<float>(kFft);
+    std::vector<float> bands = std::vector<float>(kBands, kFloorDb);
+    // Spectrogram: kCols columns of kBands levels, written as a ring; `col` is the next to write.
+    std::vector<float> gram = std::vector<float>(kCols * kBands, kFloorDb);
+    int col = 0;
+    std::chrono::steady_clock::time_point next_col{};
+
+    std::uint32_t seen_hits[3] = {0, 0, 0};
+    float flash[3] = {0, 0, 0};
+    std::chrono::steady_clock::time_point last_frame = std::chrono::steady_clock::now();
+};
+
+// GUI-thread state.
+struct Ui {
+    Metrics m;
+    History cpu_h, mem_h, tree_cpu_h, tree_mem_h, ctxt_h, faults_h, disk_h;
+    Vis vis;
+    bool fast = false;  // the visualizer tab is open: redraw at ~30 fps instead of 10
+    unsigned seen = 0;
+    char follow[64] = "";
+
+    std::string recording;  // path being recorded, empty = not recording
+    char file[512] = "";    // recording to replay or export
+    std::string status;
+
+    // WAV export runs on its own thread; `export_msg` is published by the release store to export_state.
+    enum { kIdle, kRunning, kDone };
+    std::thread export_thread;
+    std::atomic<int> export_state{kIdle};
+    std::atomic<float> export_progress{0};
+    std::string export_msg;
+};
+
+void session_ui(const Params& p, Shared& sh, Ui& ui) {
+    if (sh.record_failed.exchange(false)) {
+        ui.status = "Could not create " + ui.recording;
+        ui.recording.clear();
+    }
+    if (ui.recording.empty()) {
+        if (ImGui::Button("Record")) {
+            ui.recording = new_recording_path();
+            std::lock_guard lock(sh.mu);
+            sh.record_path = ui.recording;
+        }
+    } else {
+        if (ImGui::Button("Stop recording")) {
+            {
+                std::lock_guard lock(sh.mu);
+                sh.record_path.clear();
+            }
+            std::snprintf(ui.file, sizeof ui.file, "%s", ui.recording.c_str());
+            ui.status = "Saved " + ui.recording;
+            ui.recording.clear();
+        }
+        ImGui::SameLine();
+        ImGui::Text("Recording: %.1f s", sh.record_secs.load());
+    }
+
+    ImGui::InputTextWithHint("##file", "path to a recording (.csv)", ui.file, sizeof ui.file);
+
+    if (sh.replay_len > 0) {
+        if (ImGui::Button("Stop replay")) {
+            std::lock_guard lock(sh.mu);
+            sh.replay.reset();
+        }
+        ImGui::SameLine();
+        char label[64];
+        std::snprintf(label, sizeof label, "Replay %.1f / %.1f s", sh.replay_pos * kStepSeconds,
+                      sh.replay_len * kStepSeconds);
+        ImGui::ProgressBar(static_cast<float>(sh.replay_pos) / sh.replay_len, ImVec2(-1, 0), label);
+    } else if (ImGui::Button("Replay")) {
+        std::string err;
+        if (auto rec = load_recording(ui.file, err)) {
+            std::lock_guard lock(sh.mu);
+            sh.replay = std::make_shared<const std::vector<Metrics>>(std::move(*rec));
+            ui.status.clear();
+        } else {
+            ui.status = err;
+        }
+    }
+
+    ImGui::SameLine();
+    if (ui.export_state == Ui::kRunning) {
+        ImGui::ProgressBar(ui.export_progress, ImVec2(-1, 0), "Exporting WAV...");
+    } else if (ImGui::Button("Export WAV")) {
+        std::string err;
+        if (auto rec = load_recording(ui.file, err)) {
+            if (ui.export_thread.joinable()) ui.export_thread.join();
+            ui.export_progress = 0;
+            ui.export_state = Ui::kRunning;
+            ui.export_thread = std::thread([&ui, &p, rec = std::move(*rec), wav = wav_path_for(ui.file)] {
+                const auto e = export_wav(rec, p, wav, &ui.export_progress);
+                ui.export_msg = e.empty() ? "Exported " + wav : e;
+                ui.export_state.store(Ui::kDone, std::memory_order_release);
+            });
+        } else {
+            ui.status = err;
+        }
+    }
+    if (ui.export_state.load(std::memory_order_acquire) == Ui::kDone) {
+        ui.export_thread.join();
+        ui.status = ui.export_msg;
+        ui.export_state = Ui::kIdle;
+    }
+
+    if (!ui.status.empty()) ImGui::TextWrapped("%s", ui.status.c_str());
+}
+
+// Colormap for the spectrogram: black -> purple -> orange -> pale yellow as t goes 0..1.
+ImU32 heat(float t) {
+    static constexpr float stops[4][3] = {{0.02f, 0.02f, 0.06f}, {0.45f, 0.1f, 0.55f}, {0.95f, 0.45f, 0.1f},
+                                          {1.f, 0.95f, 0.65f}};
+    t = std::clamp(t, 0.f, 1.f) * 3.f;
+    const int i = std::min(2, static_cast<int>(t));
+    const float f = t - i;
+    float c[3];
+    for (int k = 0; k < 3; ++k) c[k] = stops[i][k] + (stops[i + 1][k] - stops[i][k]) * f;
+    return ImGui::ColorConvertFloat4ToU32(ImVec4(c[0], c[1], c[2], 1.f));
+}
+
+void monitor_tab(Shared& sh, Ui& ui) {
+    const Metrics& m = ui.m;
+    char overlay[96];
+    ImGui::SeparatorText("Machine");
+    std::snprintf(overlay, sizeof overlay, "CPU %.1f%%", m.cpu * 100.0);
+    ui.cpu_h.plot("##cpu", overlay);
+    if (sh.psi_ok) {
+        std::snprintf(overlay, sizeof overlay, "Memory stall %.1f%%", m.mem * 100.0);
+        ui.mem_h.plot("##mem", overlay);
+    } else {
+        ImGui::TextDisabled("Memory stall: /proc/pressure/memory unavailable");
+    }
+    std::snprintf(overlay, sizeof overlay, "Context switches %.0f/s", m.ctxt);
+    ui.ctxt_h.plot_auto("##ctxt", overlay);
+    std::snprintf(overlay, sizeof overlay, "Page faults %.0f/s", m.faults);
+    ui.faults_h.plot_auto("##faults", overlay);
+    std::snprintf(overlay, sizeof overlay, "Disk %.0f KB/s", m.sectors / 2.0);
+    ui.disk_h.plot_auto("##disk", overlay);
+
+    ImGui::SeparatorText("Follow a process tree");
+    if (ImGui::InputTextWithHint("##follow", "process name (e.g. ninja) or PID", ui.follow, sizeof ui.follow)) {
+        std::lock_guard lock(sh.mu);
+        sh.follow = ui.follow;
+    }
+    if (!ui.follow[0]) return;
+    const int n = sh.tree_procs;
+    if (sh.replay_len > 0) ImGui::TextDisabled("Replaying a recording; the graphs below are from it.");
+    else if (n == 0) ImGui::TextDisabled("No matching process running; waiting for one to start.");
+    else ImGui::Text("%d process%s", n, n == 1 ? "" : "es");
+    std::snprintf(overlay, sizeof overlay, "Followed CPU %.1f%% of machine", m.tree_cpu * 100.0);
+    ui.tree_cpu_h.plot("##tcpu", overlay);
+    std::snprintf(overlay, sizeof overlay, "Followed RAM %.1f%%", m.tree_mem * 100.0);
+    ui.tree_mem_h.plot("##tmem", overlay);
+
+    std::vector<TopProc> top;
+    {
+        std::lock_guard lock(sh.mu);
+        top = sh.top;
+    }
+    if (top.empty() || sh.replay_len > 0) return;
+    if (ImGui::BeginTable("top", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
+        ImGui::TableSetupColumn("PID", ImGuiTableColumnFlags_WidthFixed);
+        ImGui::TableSetupColumn("Process");
+        ImGui::TableSetupColumn("CPU", ImGuiTableColumnFlags_WidthFixed, 140.f);
+        ImGui::TableSetupColumn("RAM", ImGuiTableColumnFlags_WidthFixed);
+        ImGui::TableHeadersRow();
+        for (const auto& t : top) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::Text("%d", t.pid);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(t.comm.c_str());
+            ImGui::TableNextColumn();
+            char pct[16];
+            std::snprintf(pct, sizeof pct, "%.0f%%", t.cpu * 100.0);  // like top: 200% = two cores
+            ImGui::ProgressBar(static_cast<float>(std::min(1.0, t.cpu)), ImVec2(-1, 0), pct);
+            ImGui::TableNextColumn();
+            ImGui::Text("%.0f MB", t.rss_mb);
+        }
+        ImGui::EndTable();
+    }
+}
+
+void sound_tab(Params& p, const Metrics& m) {
+    ImGui::SeparatorText("Tone");
+    source_combo("Source##tone", p.tone_src);
+    slider("Volume##tone", p.tone_vol, 0.f, 0.5f);
+    slider("Base Hz##tone", p.tone_base_hz, 40.f, 880.f, "%.0f Hz", ImGuiSliderFlags_Logarithmic);
+    slider("Range##tone", p.tone_octaves, 0.f, 5.f, "%.1f octaves");
+    ImGui::Text("Now: %.0f Hz", tone_hz(p.tone_base_hz, p.tone_octaves, metric(m, p.tone_src)));
+
+    ImGui::SeparatorText("Drone");
+    source_combo("Source##drone", p.drone_src);
+    slider("Volume##drone", p.drone_vol, 0.f, 0.5f);
+    slider("Base Hz##drone", p.drone_base_hz, 30.f, 220.f, "%.0f Hz", ImGuiSliderFlags_Logarithmic);
+    slider("Sensitivity##drone", p.drone_gain, 1.f, 50.f, "x%.1f", ImGuiSliderFlags_Logarithmic);
+    ImGui::ProgressBar(static_cast<float>(drone_level(p.drone_gain, metric(m, p.drone_src))), ImVec2(-1, 0),
+                       "intensity");
+
+    ImGui::SeparatorText("Percussion");
+    ImGui::TextDisabled("Silent below the threshold; each doubling above it adds 4 hits/s.");
+    drum_ui("Hi-hat: context switches", "##hat", p.hat_vol, p.hat_thresh, m.ctxt, "/s", 100.f, 1e6f);
+    drum_ui("Tick: page faults", "##tick", p.tick_vol, p.tick_thresh, m.faults, "/s", 100.f, 1e6f);
+    drum_ui("Kick: disk I/O", "##kick", p.kick_vol, p.kick_thresh, m.sectors / 2.f, " KB/s", 1.f, 1e5f, 0.5f);
+
+    ImGui::Spacing();
+    if (ImGui::Button("Reset sound settings")) reset_settings(p);
+}
+
+void visualizer_tab(Vis& v) {
+    const auto now = std::chrono::steady_clock::now();
+    const float dt = std::chrono::duration<float>(now - v.last_frame).count();
+    v.last_frame = now;
+
+    v.tap->latest(v.samples.data(), Vis::kFft);
+    v.bands = band_levels(spectrum_db(v.samples.data(), Vis::kFft), v.sample_rate, Vis::kFft, Vis::kBands,
+                          Vis::kLoHz, Vis::kHiHz);
+    // One spectrogram column every 75 ms whatever the frame rate, so its time axis is fixed (12 s wide).
+    if (now >= v.next_col) {
+        v.next_col = now + std::chrono::milliseconds(75);
+        std::copy(v.bands.begin(), v.bands.end(), v.gram.begin() + v.col * Vis::kBands);
+        v.col = (v.col + 1) % Vis::kCols;
+    }
+
+    // Drum lights: flash on a new hit, fade over ~150 ms.
+    const std::uint32_t counts[3] = {v.hits->hat.load(), v.hits->tick.load(), v.hits->kick.load()};
+    static constexpr const char* names[3] = {"hi-hat", "tick", "kick"};
+    static constexpr ImVec4 colors[3] = {{0.6f, 0.85f, 1.f, 1.f}, {1.f, 0.85f, 0.3f, 1.f}, {1.f, 0.35f, 0.3f, 1.f}};
+    ImGui::SeparatorText("Drums");
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    for (int i = 0; i < 3; ++i) {
+        if (counts[i] != v.seen_hits[i]) v.flash[i] = 1.f;
+        v.seen_hits[i] = counts[i];
+        v.flash[i] = std::max(0.f, v.flash[i] - dt / 0.15f);
+        if (i) ImGui::SameLine(0, 30);
+        const ImVec2 c = ImGui::GetCursorScreenPos();
+        ImVec4 col = colors[i];
+        col.w = 0.15f + 0.85f * v.flash[i];
+        dl->AddCircleFilled(ImVec2(c.x + 12, c.y + 12), 11.f, ImGui::ColorConvertFloat4ToU32(col));
+        ImGui::Dummy(ImVec2(26, 24));
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(names[i]);
+    }
+
+    // Oscilloscope, triggered on a rising zero crossing so a steady tone stands still.
+    ImGui::SeparatorText("Waveform");
+    constexpr int kShow = 1024;
+    int start = 0;
+    for (int i = 1; i < static_cast<int>(Vis::kFft) - kShow; ++i)
+        if (v.samples[i - 1] < 0.f && v.samples[i] >= 0.f) {
+            start = i;
+            break;
+        }
+    ImGui::PlotLines("##scope", v.samples.data() + start, kShow, 0, nullptr, -1.f, 1.f, ImVec2(-1, 110));
+
+    // Spectrum bars, log frequency, kFloorDb..0 dB.
+    ImGui::SeparatorText("Spectrum (30 Hz - 12 kHz)");
+    std::vector<float> lvl(Vis::kBands);
+    for (int b = 0; b < Vis::kBands; ++b) lvl[b] = std::clamp(1.f - v.bands[b] / Vis::kFloorDb, 0.f, 1.f);
+    ImGui::PlotHistogram("##spec", lvl.data(), Vis::kBands, 0, nullptr, 0.f, 1.f, ImVec2(-1, 110));
+
+    // Spectrogram: time left to right (newest on the right), frequency bottom to top.
+    ImGui::SeparatorText("Spectrogram (last 12 s)");
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const float w = ImGui::GetContentRegionAvail().x, h = 180.f;
+    const float cw = w / Vis::kCols, bh = h / Vis::kBands;
+    for (int x = 0; x < Vis::kCols; ++x) {
+        const int c = (v.col + x) % Vis::kCols;  // oldest first
+        for (int b = 0; b < Vis::kBands; ++b) {
+            const float t = 1.f - v.gram[c * Vis::kBands + b] / Vis::kFloorDb;
+            const ImVec2 a(p0.x + x * cw, p0.y + h - (b + 1) * bh);
+            dl->AddRectFilled(a, ImVec2(a.x + cw + 0.5f, a.y + bh + 0.5f), heat(t));
+        }
+    }
+    ImGui::Dummy(ImVec2(w, h));
+}
+
+void draw_ui(Params& p, Shared& sh, Ui& ui) {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::Begin("sysonify", nullptr,
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
+                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);  // keeps the scrollbar
+
+    ui.fast = false;
+    if (ImGui::BeginTabBar("tabs")) {
+        if (ImGui::BeginTabItem("Monitor")) {
+            monitor_tab(sh, ui);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Sound")) {
+            sound_tab(p, ui.m);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Visualizer")) {
+            ui.fast = true;
+            visualizer_tab(ui.vis);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Session")) {
+            session_ui(p, sh, ui);
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+    ImGui::End();
+}
+
+// Ctrl+C / kill: leave the main loop so recordings close and settings save. Only sets a flag
+// (async-signal-safe); the loop wakes at least every 100 ms to see it.
+std::atomic<bool> g_quit{false};
+static_assert(std::atomic<bool>::is_always_lock_free);
+extern "C" void on_signal(int) { g_quit.store(true); }
+
+}  // namespace
+
+int main() {
+    std::signal(SIGINT, on_signal);
+    std::signal(SIGTERM, on_signal);
+
+    Params params;
+    Synth synth(params);
+    static ScopeTap tap;  // static: 32 KB of atomics, and it must outlive the audio device
+    synth.tap = &tap;
+
+    ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
+    cfg.playback.format = ma_format_f32;
+    cfg.playback.channels = 2;
+    cfg.sampleRate = 48000;
+    cfg.dataCallback = audio_callback;
+    cfg.pUserData = &synth;
+
+    ma_device dev;
+    if (ma_device_init(nullptr, &cfg, &dev) != MA_SUCCESS) {
+        std::fprintf(stderr, "sysonify: could not open an audio output device\n");
+        return 1;
+    }
+    synth.sample_rate = dev.sampleRate;
+
+    if (!glfwInit()) {
+        std::fprintf(stderr, "sysonify: could not start GLFW (no Wayland display?)\n");
+        ma_device_uninit(&dev);
+        return 1;
+    }
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
+    GLFWwindow* win = glfwCreateWindow(560, 860, "sysonify", nullptr, nullptr);
+    if (!win) {
+        std::fprintf(stderr, "sysonify: could not create a window\n");
+        glfwTerminate();
+        ma_device_uninit(&dev);
+        return 1;
+    }
+    glfwMakeContextCurrent(win);
+    glfwSwapInterval(1);
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::StyleColorsDark();
+    ImGui_ImplGlfw_InitForOpenGL(win, true);
+    ImGui_ImplOpenGL3_Init("#version 130");
+
+    if (ma_device_start(&dev) != MA_SUCCESS) {
+        std::fprintf(stderr, "sysonify: could not start the audio device\n");
+    }
+
+    // Sampling runs on its own thread: on Wayland, glfwSwapBuffers can block while the window is
+    // hidden, and the sound must keep following the machine regardless.
+    Shared sh;
+    const std::string settings_file = settings_path();
+    load_settings(params, sh.follow, settings_file);
+    std::atomic<bool> running{true};
+    // Live numbers in the terminal too, but only on a terminal: piped or logged output stays clean.
+    const bool tty = isatty(STDOUT_FILENO);
+    std::thread sampler([&] {
+        CpuSampler cpu;
+        MemPressureSampler psi;
+        TreeSampler tree;
+        EventSampler events;
+        std::ofstream rec;
+        std::string rec_path;
+        std::size_t rec_rows = 0;
+        std::shared_ptr<const std::vector<Metrics>> replay;
+        std::size_t replay_pos = 0;
+        while (running.load()) {
+            Metrics s;
+            s.cpu = static_cast<float>(cpu.sample());
+            const auto p = psi.sample();
+            s.mem = p ? static_cast<float>(*p) : 0.f;
+
+            std::string follow, want_rec;
+            std::shared_ptr<const std::vector<Metrics>> want_replay;
+            {
+                std::lock_guard lock(sh.mu);
+                follow = sh.follow;
+                want_rec = sh.record_path;
+                want_replay = sh.replay;
+            }
+            TreeSample t;
+            if (!follow.empty()) t = tree.sample(follow);  // scans /proc, so only when following
+
+            s.tree_cpu = static_cast<float>(t.cpu);
+            s.tree_mem = static_cast<float>(t.mem);
+            const auto ev = events.sample();
+            s.ctxt = static_cast<float>(ev.ctxt);
+            s.faults = static_cast<float>(ev.faults);
+            s.sectors = static_cast<float>(ev.sectors);
+
+            // Replay: play recorded samples instead of live ones. Live sampling above keeps running so
+            // the counters' deltas stay fresh for when replay ends.
+            if (want_replay != replay) {
+                replay = want_replay;
+                replay_pos = 0;
+            }
+            if (replay) {
+                s = (*replay)[replay_pos++];
+                if (replay_pos >= replay->size()) {
+                    std::lock_guard lock(sh.mu);
+                    if (sh.replay == replay) sh.replay.reset();
+                    replay.reset();
+                }
+            }
+            sh.replay_pos = static_cast<int>(replay_pos);
+            sh.replay_len = replay ? static_cast<int>(replay->size()) : 0;
+
+            if (want_rec != rec_path) {
+                rec.close();
+                rec_path = want_rec;
+                rec_rows = 0;
+                if (!rec_path.empty()) {
+                    rec.open(rec_path);
+                    if (rec) {
+                        rec << kCsvHeader << '\n';
+                    } else {
+                        sh.record_failed = true;
+                        std::lock_guard lock(sh.mu);
+                        sh.record_path.clear();
+                    }
+                }
+            }
+            if (rec.is_open()) {
+                write_row(rec, static_cast<double>(rec_rows) * kStepSeconds, s);
+                if (++rec_rows % 10 == 0) rec.flush();  // a crash loses at most ~1 s of the session
+                sh.record_secs = static_cast<float>(rec_rows * kStepSeconds);
+            }
+
+            synth.in.push(s);  // if full, drop: the next sample supersedes it
+            sh.cpu = s.cpu;
+            sh.mem = s.mem;
+            sh.tree_cpu = s.tree_cpu;
+            sh.tree_mem = s.tree_mem;
+            sh.ctxt = s.ctxt;
+            sh.faults = s.faults;
+            sh.sectors = s.sectors;
+            sh.tree_procs = t.procs;
+            if (!follow.empty()) {
+                std::lock_guard lock(sh.mu);
+                sh.top = std::move(t.top);
+            }
+            sh.psi_ok = p.has_value();
+            sh.seq.fetch_add(1, std::memory_order_release);
+
+            if (tty) {
+                StatusInfo st;
+                st.m = s;
+                st.tone_hz = tone_hz(params.tone_base_hz, params.tone_octaves, metric(s, params.tone_src));
+                st.psi_ok = p.has_value();
+                st.following = !follow.empty();
+                st.tree_procs = t.procs;
+                st.recording = rec.is_open();
+                st.replaying = replay != nullptr;
+                std::printf("\r%s\x1b[K", format_status(st).c_str());  // \x1b[K clears leftovers of a longer line
+                std::fflush(stdout);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    });
+
+    Ui ui;
+    ui.vis.tap = &tap;
+    ui.vis.hits = &synth.hits;
+    ui.vis.sample_rate = static_cast<float>(synth.sample_rate);
+    std::snprintf(ui.follow, sizeof ui.follow, "%s", sh.follow.c_str());
+    while (!glfwWindowShouldClose(win) && !g_quit.load()) {
+        // Redraw on input, or every 100 ms to show new samples (~30 fps while the visualizer is open).
+        // Polling at vsync burned CPU for nothing.
+        glfwWaitEventsTimeout(ui.fast ? 1.0 / 30 : 0.1);
+
+        if (const auto seq = sh.seq.load(std::memory_order_acquire); seq != ui.seen) {
+            ui.seen = seq;
+            ui.m = {sh.cpu, sh.mem, sh.tree_cpu, sh.tree_mem, sh.ctxt, sh.faults, sh.sectors};
+            ui.cpu_h.add(ui.m.cpu);
+            ui.mem_h.add(ui.m.mem);
+            ui.tree_cpu_h.add(ui.m.tree_cpu);
+            ui.tree_mem_h.add(ui.m.tree_mem);
+            ui.ctxt_h.add(ui.m.ctxt);
+            ui.faults_h.add(ui.m.faults);
+            ui.disk_h.add(ui.m.sectors / 2.f);
+        }
+
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplGlfw_NewFrame();
+        ImGui::NewFrame();
+        draw_ui(params, sh, ui);
+        ImGui::Render();
+
+        int w, h;
+        glfwGetFramebufferSize(win, &w, &h);
+        glViewport(0, 0, w, h);
+        glClearColor(0.08f, 0.08f, 0.1f, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        glfwSwapBuffers(win);
+    }
+
+    running = false;
+    sampler.join();  // closes and flushes an open recording
+    if (tty) std::printf("\n");
+    if (!save_settings(params, ui.follow, settings_file))
+        std::fprintf(stderr, "sysonify: could not save settings to %s\n", settings_file.c_str());
+    if (ui.export_thread.joinable()) ui.export_thread.join();  // it reads `params`, so finish first
+    ma_device_uninit(&dev);  // stop audio before tearing down anything it could touch
+    ImGui_ImplOpenGL3_Shutdown();
+    ImGui_ImplGlfw_Shutdown();
+    ImGui::DestroyContext();
+    glfwDestroyWindow(win);
+    glfwTerminate();
+}

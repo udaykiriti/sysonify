@@ -1,0 +1,52 @@
+cmake_minimum_required(VERSION 3.20)
+project(sysonify LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+find_package(Threads REQUIRED)
+find_package(OpenGL REQUIRED)
+cmake_policy(SET CMP0135 NEW)  # extracted files get extraction time, so edits to them rebuild
+include(FetchContent)
+
+# GLFW, Wayland backend only: this machine has no Xinerama/Xcursor dev headers for the X11 backend.
+set(GLFW_BUILD_X11 OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_WAYLAND ON CACHE BOOL "" FORCE)
+set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(glfw URL https://github.com/glfw/glfw/archive/refs/tags/3.5.1.tar.gz)
+FetchContent_Declare(imgui URL https://github.com/ocornut/imgui/archive/refs/tags/v1.93.1.tar.gz)
+FetchContent_MakeAvailable(glfw imgui)
+
+add_library(imgui STATIC
+  ${imgui_SOURCE_DIR}/imgui.cpp
+  ${imgui_SOURCE_DIR}/imgui_draw.cpp
+  ${imgui_SOURCE_DIR}/imgui_tables.cpp
+  ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
+target_include_directories(imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+target_link_libraries(imgui PUBLIC glfw OpenGL::GL)
+
+add_library(miniaudio STATIC src/miniaudio_impl.c)
+target_include_directories(miniaudio SYSTEM PUBLIC third_party)
+target_link_libraries(miniaudio PUBLIC Threads::Threads ${CMAKE_DL_LIBS} m)
+
+add_executable(sysonify src/main.cpp)
+target_compile_options(sysonify PRIVATE -Wall -Wextra)
+target_link_libraries(sysonify PRIVATE miniaudio imgui)
+
+enable_testing()
+foreach(t ring_test psi_test mapping_test proctree_test events_test recording_test settings_test scope_test status_test)
+  add_executable(${t} tests/${t}.cpp)
+  target_include_directories(${t} PRIVATE src)
+  target_compile_options(${t} PRIVATE -Wall -Wextra -UNDEBUG)  # keep asserts in release builds
+  target_link_libraries(${t} PRIVATE Threads::Threads)
+  add_test(NAME ${t} COMMAND ${t})
+endforeach()
+target_link_libraries(recording_test PRIVATE miniaudio)  # WAV export
