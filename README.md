@@ -88,7 +88,8 @@ Both lines are real readings:
   **top-processes table**. It waits for a match, so you can set it up before starting the build.
 - **Visualizer:** waveform, a 64-band spectrum, a 12-second spectrogram and lights that flash on each drum
   hit. All of them show the sound actually being played.
-- **Sessions:** record the metrics to CSV, replay them through the synth, or **export a WAV**.
+- **Sessions:** record the metrics to CSV, replay them through the synth (pause, seek, 0.25x to 8x speed,
+  loop), or **export a WAV**.
 - **Settings are saved** to `~/.config/sysonify/settings.ini`. Ctrl+C closes recordings and saves settings
   cleanly.
 - **Terminal status line** when run from a terminal. When the output is piped, nothing is printed.
@@ -134,7 +135,7 @@ sudo apt-get install cmake ninja-build pkg-config g++ \
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build -j4
-ctest --test-dir build          # 17 test programs
+ctest --test-dir build          # 18 test programs
 ./build/sysonify
 ```
 
@@ -179,6 +180,7 @@ To uninstall, delete those four files: `cat build/install_manifest.txt | xargs r
 ```sh
 sysonify                                   # monitor the whole machine
 sysonify --follow ninja                    # also follow a build (by process name or PID)
+sysonify --replay session.csv              # replay a recording
 sysonify --tab visualizer --mute           # open on a tab; --mute draws the sound without playing it
 sysonify --screenshot shot.ppm --delay 10  # save the window after 10 s and quit (settings untouched)
 ```
@@ -195,6 +197,8 @@ sysonify --screenshot shot.ppm --delay 10  # save the window after 10 s and quit
 |---|---|
 | `M` | Mute / unmute |
 | `R` | Start / stop recording |
+| `Space` | Pause / resume a replay |
+| `Left` / `Right` | Seek a replay 5 s back / forward |
 | `1` to `4` | Monitor, Sound, Visualizer, Session tab |
 | `F11` | Fullscreen |
 | `?` or `F1` | Show the shortcuts |
@@ -208,6 +212,7 @@ Shortcuts are ignored while you type in a text field.
 | Option | Meaning |
 |---|---|
 | `--follow NAME\|PID` | Follow this process name or PID, plus all its descendants. Overrides the saved target for this run. |
+| `--replay FILE.csv` | Start replaying a recording at launch. |
 | `--tab monitor\|sound\|visualizer\|session` | Tab to open on. |
 | `--mute` | Render the sound (the visualizers still show it) but play silence. |
 | `--screenshot FILE.ppm` | Save the window as a PPM image after `--delay` seconds, then quit. Settings are not saved. |

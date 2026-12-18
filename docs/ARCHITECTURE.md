@@ -94,9 +94,24 @@ Sound presets (`kPresets` in `settings.hpp`) are `constexpr` lists of `kFloatSet
 same `Params` atomics as the sliders. It keeps the key (root, scale, drone pitch) and touches nothing
 outside `Params` (follow target, OSC). "Reset sound settings" is the Default preset plus the default key.
 
-GUI keyboard shortcuts (M mute, R record, 1-4 tabs, F11 fullscreen, ? or F1 help) are read in
-`shortcuts()` in `main.cpp` and ignored while `io.WantTextInput` is set, so typing in a text field never
-triggers them. Mute is an atomic the audio callback reads.
+GUI keyboard shortcuts (M mute, R record, 1-4 tabs, F11 fullscreen, ? or F1 help, and during a replay
+Space pause / resume and Left / Right seek 5 s) are read in `shortcuts()` in `main.cpp` and ignored while
+`io.WantTextInput` is set, so typing in a text field never triggers them. Mute is an atomic the audio
+callback reads.
+
+## Replay (`replay.hpp`)
+
+`ReplayClock` turns a time into a row of the recording: position = anchor + (now − anchor time) × speed,
+held still while paused, wrapped with `fmod` when looping, clamped to the end otherwise. Every change
+(pause, speed, loop, seek) re-anchors at the current position, so nothing jumps. It takes the time as an
+argument (`now_s()`, the steady clock, in `main.cpp`), so `tests/replay_test.cpp` drives it by hand.
+
+The clock and the recording live in `Shared` under its mutex. The GUI changes the clock there; each
+100 ms tick the sampler asks it for the row to play and pushes that row through the usual SPSC ring, or
+drops the recording once a non-looping replay has ended. Paused, the sampler pushes the same row every
+tick, so the synth holds its sound and the visualizers keep running. Speed only changes which row is
+fed (8x skips rows), never the synth's pitches. The audio callback and `render()` are unchanged.
+WAV export does not use the clock: it renders every row once at 1x.
 
 ## Following a process tree (`proctree.hpp`)
 

@@ -161,3 +161,10 @@ the scale. Built-in presets: Default, Calm, Busy, Ambient, Alarm only; they keep
 R record, 1-4 tabs, F11 fullscreen, ? or F1 help; ignored while typing. Mute is now also a checkbox. Old
 settings files load with their exact drone pitch. Man page gains KEYBOARD and SOUND sections.
 Work done by a parallel agent; reviewed and merged here.
+
+## 32. Replay controls
+The Session tab can now pause and resume a replay (Space), seek with a position slider (Left/Right jump 5 s),
+play at 0.25x to 8x without changing pitch, and loop. Paused replays hold their sound steady. New
+`--replay FILE.csv` starts a replay at launch. Timing lives in a clock-agnostic `ReplayClock`
+(`src/replay.hpp`), tested by `replay_test`. WAV export is unchanged.
+Work done by a parallel agent; reviewed and merged here.

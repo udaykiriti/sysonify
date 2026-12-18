@@ -33,6 +33,7 @@
 #include "proctree.hpp"
 #include "psi.hpp"
 #include "recording.hpp"
+#include "replay.hpp"
 #include "settings.hpp"
 #include "capture.hpp"
 #include "status.hpp"
@@ -58,6 +59,9 @@ void audio_callback(ma_device* dev, void* out, const void*, ma_uint32 frames) {
     if (g_mute.load(std::memory_order_relaxed)) std::fill_n(static_cast<float*>(out), frames * dev->playback.channels, 0.f);
 }
 
+// Seconds on the steady clock, for the replay clock.
+double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
 // Command line. Everything is optional; with no arguments sysonify runs as usual.
 struct Options {
     std::string screenshot;  // save the window to this PPM after `delay` seconds, then quit
@@ -68,14 +72,16 @@ struct Options {
     bool follow_set = false;
     std::string osc_host;  // --osc: send OSC to this target for this run (not saved); port 0 = not given
     int osc_port = 0;
+    std::string replay;  // --replay: start replaying this recording
 };
 
 constexpr const char* kTabNames[] = {"monitor", "sound", "visualizer", "session"};
 
 void usage() {
     std::puts("usage: sysonify [--tab monitor|sound|visualizer|session] [--follow NAME|PID] [--mute] [--version]\n"
-              "                [--osc HOST:PORT] [--screenshot FILE.ppm [--delay SECONDS]]\n"
+              "                [--osc HOST:PORT] [--replay FILE.csv] [--screenshot FILE.ppm [--delay SECONDS]]\n"
               "  --osc         send metrics as OSC over UDP to HOST:PORT for this run (e.g. 127.0.0.1:57120)\n"
+              "  --replay      start replaying a recording\n"
               "  --screenshot  save the window after DELAY seconds (default 3) and quit; settings are not saved");
 }
 
@@ -92,7 +98,8 @@ bool parse_options(int argc, char** argv, Options& o) {
             std::exit(0);
         } else if (a == "--mute") {
             o.mute = true;
-        } else if (a == "--screenshot" || a == "--delay" || a == "--tab" || a == "--follow" || a == "--osc") {
+        } else if (a == "--screenshot" || a == "--delay" || a == "--tab" || a == "--follow" || a == "--osc" ||
+                   a == "--replay") {
             const char* v = value();
             if (!v) {
                 std::fprintf(stderr, "sysonify: %s needs a value\n", a.c_str());
@@ -100,6 +107,8 @@ bool parse_options(int argc, char** argv, Options& o) {
             }
             if (a == "--screenshot") {
                 o.screenshot = v;
+            } else if (a == "--replay") {
+                o.replay = v;
             } else if (a == "--follow") {
                 o.follow = v;
                 o.follow_set = true;
@@ -197,13 +206,14 @@ struct Shared {
 
     std::atomic<bool> record_failed{false};
     std::atomic<float> record_secs{0};
-    std::atomic<int> replay_pos{0}, replay_len{0};
+    std::atomic<int> replay_len{0};  // rows of the recording being replayed, 0 = live
     std::atomic<unsigned> osc_sent{0}, osc_errors{0};
 
     std::mutex mu;  // guards the fields below; the sampler is not real-time, so a mutex is fine
     std::string follow;       // process name or PID to follow; empty = off
     std::string record_path;  // non-empty = append each sample to this CSV
     std::shared_ptr<const std::vector<Metrics>> replay;  // non-null = play this instead of live metrics
+    ReplayClock replay_clock;                            // which row of `replay` to play when
     std::vector<TopProc> top;                            // busiest processes in the followed tree
     OscSettings osc;                                     // OSC output target, set by the GUI
     std::string osc_error;                               // last OSC failure, from the sampler
@@ -298,6 +308,65 @@ void stop_recording(Shared& sh, Ui& ui) {
     ui.recording.clear();
 }
 
+// Load a recording and start replaying it from the start. Returns the error, or "".
+std::string start_replay(Shared& sh, const std::string& path) {
+    std::string err;
+    auto rec = load_recording(path, err);
+    if (!rec) return err;
+    std::lock_guard lock(sh.mu);
+    sh.replay_clock.start(rec->size(), now_s());
+    sh.replay = std::make_shared<const std::vector<Metrics>>(std::move(*rec));
+    return "";
+}
+
+// Change the replay clock (the sampler reads it under the same lock).
+template <class F>
+void replay_ctl(Shared& sh, F f) {
+    std::lock_guard lock(sh.mu);
+    f(sh.replay_clock, now_s());
+}
+
+std::string mmss(double secs) {
+    const int s = static_cast<int>(secs);
+    char out[16];
+    std::snprintf(out, sizeof out, "%02d:%02d", s / 60, s % 60);
+    return out;
+}
+
+void replay_controls(Shared& sh) {
+    ReplayClock rc;
+    {
+        std::lock_guard lock(sh.mu);
+        rc = sh.replay_clock;
+    }
+    const double pos = rc.position(now_s());
+    if (ImGui::Button(rc.paused() ? "Resume" : "Pause"))
+        replay_ctl(sh, [](ReplayClock& c, double now) { c.set_paused(!c.paused(), now); });
+    ImGui::SetItemTooltip("Pause / resume the replay (Space)");
+    ImGui::SameLine();
+    if (ImGui::Button("Stop replay")) {
+        std::lock_guard lock(sh.mu);
+        sh.replay.reset();
+    }
+    ImGui::SameLine();
+    static constexpr double kSpeeds[] = {0.25, 0.5, 1, 2, 4, 8};
+    int speed = static_cast<int>(std::find(std::begin(kSpeeds), std::end(kSpeeds), rc.speed()) - std::begin(kSpeeds));
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5);
+    if (ImGui::Combo("Speed", &speed, "0.25x\0" "0.5x\0" "1x\0" "2x\0" "4x\0" "8x\0"))
+        replay_ctl(sh, [&](ReplayClock& c, double now) { c.set_speed(kSpeeds[speed], now); });
+    ImGui::SameLine();
+    bool loop = rc.loop();
+    if (ImGui::Checkbox("Loop", &loop)) replay_ctl(sh, [&](ReplayClock& c, double now) { c.set_loop(loop, now); });
+
+    // The format has no %: ImGui shows it as is, so the slider reads "mm:ss / mm:ss".
+    const std::string label = mmss(pos) + " / " + mmss(rc.total());
+    auto v = static_cast<float>(pos);
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::SliderFloat("##position", &v, 0.f, static_cast<float>(rc.total()), label.c_str()))
+        replay_ctl(sh, [&](ReplayClock& c, double now) { c.seek(v, now); });
+    ImGui::SetItemTooltip("Drag to seek (Left / Right: 5 s)");
+}
+
 void session_ui(const Params& p, Shared& sh, Ui& ui) {
     if (sh.record_failed.exchange(false)) {
         ui.status = "Could not create " + ui.recording;
@@ -316,27 +385,12 @@ void session_ui(const Params& p, Shared& sh, Ui& ui) {
     ImGui::InputTextWithHint("##file", "path to a recording (.csv)", ui.file, sizeof ui.file);
 
     if (sh.replay_len > 0) {
-        if (ImGui::Button("Stop replay")) {
-            std::lock_guard lock(sh.mu);
-            sh.replay.reset();
-        }
-        ImGui::SameLine();
-        char label[64];
-        std::snprintf(label, sizeof label, "Replay %.1f / %.1f s", sh.replay_pos * kStepSeconds,
-                      sh.replay_len * kStepSeconds);
-        ImGui::ProgressBar(static_cast<float>(sh.replay_pos) / sh.replay_len, ImVec2(-1, 0), label);
+        replay_controls(sh);
     } else if (ImGui::Button("Replay")) {
-        std::string err;
-        if (auto rec = load_recording(ui.file, err)) {
-            std::lock_guard lock(sh.mu);
-            sh.replay = std::make_shared<const std::vector<Metrics>>(std::move(*rec));
-            ui.status.clear();
-        } else {
-            ui.status = err;
-        }
+        ui.status = start_replay(sh, ui.file);
     }
 
-    ImGui::SameLine();
+    if (sh.replay_len == 0) ImGui::SameLine();
     if (ui.export_state == Ui::kRunning) {
         ImGui::ProgressBar(ui.export_progress, ImVec2(-1, 0), "Exporting WAV...");
     } else if (ImGui::Button("Export WAV")) {
@@ -667,6 +721,7 @@ void toggle_fullscreen(Ui& ui) {
 constexpr const char* kShortcuts[][2] = {
     {"M", "Mute / unmute"},       {"R", "Start / stop recording"}, {"1 - 4", "Monitor, Sound, Visualizer, Session tab"},
     {"F11", "Fullscreen"},        {"? or F1", "This help"},
+    {"Space", "Pause / resume replay"}, {"Left / Right", "Replay: seek -/+ 5 s"},
 };
 
 // Single keys, so they are off while a text field is being typed in (io.WantTextInput). Not
@@ -684,6 +739,11 @@ void shortcuts(Shared& sh, Ui& ui) {
         if (pressed(static_cast<ImGuiKey>(ImGuiKey_1 + t)) || pressed(static_cast<ImGuiKey>(ImGuiKey_Keypad1 + t)))
             ui.select_tab = t;
     if (pressed(ImGuiKey_F11)) toggle_fullscreen(ui);
+    if (sh.replay_len > 0) {
+        if (pressed(ImGuiKey_Space)) replay_ctl(sh, [](ReplayClock& c, double now) { c.set_paused(!c.paused(), now); });
+        const int seek = ImGui::IsKeyPressed(ImGuiKey_RightArrow) - ImGui::IsKeyPressed(ImGuiKey_LeftArrow);  // repeats
+        if (seek) replay_ctl(sh, [&](ReplayClock& c, double now) { c.seek(c.position(now) + 5.0 * seek, now); });
+    }
     bool help = pressed(ImGuiKey_F1);
     for (const ImWchar c : io.InputQueueCharacters) help |= c == '?';  // the character, whatever the layout
     if (help) ui.show_help = true;
@@ -905,7 +965,6 @@ int main(int argc, char** argv) {
         std::string rec_path;
         std::size_t rec_rows = 0;
         std::shared_ptr<const std::vector<Metrics>> replay;
-        std::size_t replay_pos = 0;
         OscSender osc;
         OscStats osc_st;
         std::string osc_host;  // target the socket was opened for; port 0 = none
@@ -917,7 +976,7 @@ int main(int argc, char** argv) {
             s.mem = p ? static_cast<float>(*p) : 0.f;
 
             std::string follow, want_rec;
-            std::shared_ptr<const std::vector<Metrics>> want_replay;
+            std::size_t replay_row = 0;
             OscSettings want_osc;
             {
                 std::lock_guard lock(sh.mu);
@@ -925,7 +984,10 @@ int main(int argc, char** argv) {
                 sh.osc_error = osc_st.last_error;
                 follow = sh.follow;
                 want_rec = sh.record_path;
-                want_replay = sh.replay;
+                const double now = now_s();
+                if (sh.replay && sh.replay_clock.ended(now)) sh.replay.reset();  // played to the end
+                replay = sh.replay;
+                replay_row = sh.replay_clock.row(now);  // paused: the same row every tick, so the sound holds
             }
             TreeSample t;
             if (!follow.empty()) t = tree.sample(follow);  // scans /proc, so only when following
@@ -941,19 +1003,7 @@ int main(int argc, char** argv) {
 
             // Replay: play recorded samples instead of live ones. Live sampling above keeps running so
             // the counters' deltas stay fresh for when replay ends.
-            if (want_replay != replay) {
-                replay = want_replay;
-                replay_pos = 0;
-            }
-            if (replay) {
-                s = (*replay)[replay_pos++];
-                if (replay_pos >= replay->size()) {
-                    std::lock_guard lock(sh.mu);
-                    if (sh.replay == replay) sh.replay.reset();
-                    replay.reset();
-                }
-            }
-            sh.replay_pos = static_cast<int>(replay_pos);
+            if (replay) s = (*replay)[replay_row];
             sh.replay_len = replay ? static_cast<int>(replay->size()) : 0;
 
             if (want_rec != rec_path) {
@@ -1042,6 +1092,11 @@ int main(int argc, char** argv) {
     std::snprintf(ui.osc_host, sizeof ui.osc_host, "%s", ui.osc.host.c_str());
     ui.osc_port = ui.osc.port;
     ui.select_tab = opt.tab;
+    if (!opt.replay.empty()) {
+        std::snprintf(ui.file, sizeof ui.file, "%s", opt.replay.c_str());
+        ui.status = start_replay(sh, opt.replay);
+        if (!ui.status.empty()) std::fprintf(stderr, "sysonify: --replay: %s\n", ui.status.c_str());
+    }
     ui.win = win;
     const auto shot_at = std::chrono::steady_clock::now() + std::chrono::duration<double>(opt.delay);
     int exit_code = 0;
