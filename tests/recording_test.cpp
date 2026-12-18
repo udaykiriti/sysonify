@@ -52,7 +52,41 @@ int main() {
         peak = std::max(peak, static_cast<double>(std::fabs(x)));
     }
     assert(peak > 0.1);
-    assert(buf[0] == buf[1]);  // channels carry the same signal
+    bool differs = false;  // the panned hi-hat and tick make left and right differ
+    for (std::size_t i = 0; i < buf.size(); i += 2) differs |= buf[i] != buf[i + 1];
+    assert(differs);
+
+    // Width 0: every voice centred, so both channels are identical.
+    Params centred;
+    centred.drum_width = 0.f;
+    Synth sc(centred);
+    sc.last = s.last;
+    render(sc, buf.data(), 48000, 2);
+    for (std::size_t i = 0; i < buf.size(); i += 2) assert(buf[i] == buf[i + 1]);
+
+    // Direction: hi-hat alone is louder on the right, tick alone louder on the left.
+    auto energy = [&](Metrics m, double& el, double& er) {
+        Params q;
+        q.tone_vol = 0.f;
+        Synth sx(q);
+        sx.last = m;
+        render(sx, buf.data(), 48000, 2);
+        el = er = 0;
+        for (std::size_t i = 0; i < buf.size(); i += 2) el += buf[i] * buf[i], er += buf[i + 1] * buf[i + 1];
+    };
+    double el, er;
+    energy({0, 0, 0, 0, 1e7f, 0, 0}, el, er);  // hat only
+    assert(er > 2 * el);
+    energy({0, 0, 0, 0, 0, 1e7f, 0}, el, er);  // tick only
+    assert(el > 2 * er);
+
+    // Mono and 4-channel devices: mono gets the mix; extra channels get the mix too.
+    std::vector<float> mono(100), quad(400);
+    Synth sm(centred), sq(centred);
+    sm.last = sq.last = s.last;
+    render(sm, mono.data(), 100, 1);
+    render(sq, quad.data(), 100, 4);
+    for (int i = 0; i < 100; ++i) assert(std::isfinite(mono[i]) && quad[4 * i + 2] == quad[4 * i + 3]);
 
     // WAV export: 3 samples -> 0.3 s; file size = 44+ header bytes + 14400 frames * 2 ch * 4 B.
     std::string tmpl = (std::filesystem::temp_directory_path() / "sysonify_test_XXXXXX.wav").string();

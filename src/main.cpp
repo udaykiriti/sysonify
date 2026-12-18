@@ -319,6 +319,8 @@ void sound_tab(Params& p, const Metrics& m) {
     drum_ui("Hi-hat: context switches", "##hat", p.hat_vol, p.hat_thresh, m.ctxt, "/s", 100.f, 1e6f);
     drum_ui("Tick: page faults", "##tick", p.tick_vol, p.tick_thresh, m.faults, "/s", 100.f, 1e6f);
     drum_ui("Kick: disk I/O", "##kick", p.kick_vol, p.kick_thresh, m.sectors / 2.f, " KB/s", 1.f, 1e5f, 0.5f);
+    slider("Stereo width", p.drum_width, 0.f, 1.f);
+    ImGui::TextDisabled("Hi-hat to the right, tick to the left, kick in the centre.");
 
     ImGui::Spacing();
     if (ImGui::Button("Reset sound settings")) reset_settings(p);

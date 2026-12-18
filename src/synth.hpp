@@ -67,11 +67,14 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
     const double hat_decay = std::exp(-1.0 / (0.03 * sr));
     const double tick_decay = std::exp(-1.0 / (0.006 * sr));
     const double kick_decay = std::exp(-1.0 / (0.15 * sr));
+    const double width = p.drum_width.load(std::memory_order_relaxed);
+    const PanGains hat_pan = pan_gains(0.5 + 0.5 * width), tick_pan = pan_gains(0.5 - 0.5 * width);
     for (std::uint32_t i = 0; i < frames; ++i) {
         s.hz += (target_hz - s.hz) * tone_glide;
         s.drone += (target_drone - s.drone) * drone_glide;
 
-        double v = tone_vol * std::sin(kTwoPi * s.phase);
+        double v = tone_vol * std::sin(kTwoPi * s.phase);  // centre bus: tone, drone, kick
+        double hat_out = 0, tick_out = 0;                  // panned voices
         s.phase += s.hz / s.sample_rate;
         s.phase -= std::floor(s.phase);
 
@@ -94,7 +97,7 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
         }
         if (s.hat.env > 1e-4) {
             const double noise = s.rand01() * 2 - 1;
-            v += hat_vol * s.hat.env * 0.5 * (noise - s.hat_prev_noise);
+            hat_out = hat_vol * s.hat.env * 0.5 * (noise - s.hat_prev_noise);
             s.hat_prev_noise = noise;
             s.hat.env *= hat_decay;
         }
@@ -104,7 +107,7 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
             s.hits.tick.fetch_add(1, std::memory_order_relaxed);
         }
         if (s.tick.env > 1e-4) {
-            v += tick_vol * s.tick.env * std::sin(kTwoPi * s.tick.phase);
+            tick_out = tick_vol * s.tick.env * std::sin(kTwoPi * s.tick.phase);
             s.tick.phase += 2500.0 / sr;
             s.tick.phase -= std::floor(s.tick.phase);
             s.tick.env *= tick_decay;
@@ -122,8 +125,17 @@ inline void render(Synth& s, float* buf, std::uint32_t frames, std::uint32_t cha
             s.kick.env *= kick_decay;
         }
 
-        const auto f = static_cast<float>(std::tanh(v));  // soft clip: stacked voices never hard-clip
-        if (s.tap) s.tap->write(f);
-        for (std::uint32_t c = 0; c < channels; ++c) *buf++ = f;
+        // Soft clip each side: stacked voices never hard-clip.
+        const auto l = static_cast<float>(std::tanh(v + hat_out * hat_pan.l + tick_out * tick_pan.l));
+        const auto r = static_cast<float>(std::tanh(v + hat_out * hat_pan.r + tick_out * tick_pan.r));
+        const float mono = 0.5f * (l + r);
+        if (s.tap) s.tap->write(mono);
+        if (channels == 1) {
+            *buf++ = mono;
+        } else {
+            *buf++ = l;
+            *buf++ = r;
+            for (std::uint32_t c = 2; c < channels; ++c) *buf++ = mono;  // surround layouts: rest get the mix
+        }
     }
 }

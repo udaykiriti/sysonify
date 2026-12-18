@@ -44,6 +44,7 @@ struct Params {
     std::atomic<float> hat_vol{0.15f}, hat_thresh{20000.f};    // context switches/s
     std::atomic<float> tick_vol{0.15f}, tick_thresh{2000.f};   // page faults/s
     std::atomic<float> kick_vol{0.3f}, kick_thresh{200.f};     // disk sectors/s (200 = 100 KB/s)
+    std::atomic<float> drum_width{0.6f};  // 0 = all drums centred; 1 = hi-hat hard right, tick hard left
 };
 static_assert(std::atomic<float>::is_always_lock_free && std::atomic<int>::is_always_lock_free);
 
@@ -52,6 +53,16 @@ inline double tone_hz(double base_hz, double octaves, double v) { return base_hz
 
 // Value 0..1 to drone intensity 0..1; sqrt lifts small values so a little pressure is already audible.
 inline double drone_level(double gain, double v) { return std::sqrt(std::clamp(v * gain, 0.0, 1.0)); }
+
+// Left/right gains for pan 0 (left) .. 0.5 (centre) .. 1 (right). Balance law: the centre is 1/1, so a
+// centred voice is exactly as loud as before panning existed, and only the far side is attenuated.
+struct PanGains {
+    double l, r;
+};
+inline PanGains pan_gains(double pan) {
+    pan = std::clamp(pan, 0.0, 1.0);
+    return {std::min(1.0, 2.0 * (1.0 - pan)), std::min(1.0, 2.0 * pan)};
+}
 
 // Event rate to drum hits per second: silent up to the threshold, then +4 hits/s per doubling, capped.
 // Log scale because these rates span 1e2..1e6 and loudness should follow "how many times busier".

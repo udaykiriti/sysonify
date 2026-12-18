@@ -30,6 +30,7 @@ inline constexpr FloatSetting kFloatSettings[] = {
     {"tick_thresh", &Params::tick_thresh, 100.f, 1e6f},
     {"kick_vol", &Params::kick_vol, 0.f, 0.5f},
     {"kick_thresh", &Params::kick_thresh, 2.f, 2e5f},  // sectors/s (the GUI shows KB/s = half)
+    {"drum_width", &Params::drum_width, 0.f, 1.f},
 };
 inline constexpr std::pair<const char*, std::atomic<int> Params::*> kSourceSettings[] = {
     {"tone_src", &Params::tone_src},

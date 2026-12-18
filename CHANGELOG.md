@@ -49,3 +49,9 @@ above the ~10k/s context switches the running app causes. Test: `status_test`.
 ## 13. Git, and a status line that fits narrow terminals
 Project under git (one numbered commit per entry from here on). The status line is cut to the terminal's
 width, re-read each update, so a narrow or resized terminal no longer fills with stale copies.
+
+## 14. Stereo drums
+Hi-hat panned right, tick left, kick centred; "Stereo width" slider (saved; 0 = old centred sound).
+Balance pan law keeps centred voices at their old loudness. Mono and surround devices get the L/R mix;
+visualizers read the mix. Tests: pan law, direction (hat louder right, tick louder left), width 0 identical
+channels, 1- and 4-channel output.

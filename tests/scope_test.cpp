@@ -44,7 +44,7 @@ int main() {
     assert(tap->pos.load() - before == 4800);
     float t;
     tap->latest(&t, 1);
-    assert(t == out[out.size() - 1]);
+    assert(t == 0.5f * (out[out.size() - 2] + out[out.size() - 1]));  // the tap gets the L/R mix
     assert(s.hits.hat > 0 && s.hits.tick > 0 && s.hits.kick > 0);
 
     // The tone at 0.5 CPU sits at 110 * 2^1.5 = 311 Hz: the spectrum of the output shows it.

@@ -25,5 +25,17 @@ int main() {
     assert(metric(m, kSrcTreeMem) == 0.2f);
     assert(metric(m, 99) == 0.3f);  // out-of-range source falls back to CPU, never reads garbage
 
+    // Pan: centre is full on both sides; edges silence the far side; out of range is clamped.
+    auto pg = pan_gains(0.5);
+    assert(near(pg.l, 1) && near(pg.r, 1));
+    pg = pan_gains(1.0);
+    assert(near(pg.l, 0) && near(pg.r, 1));
+    pg = pan_gains(0.0);
+    assert(near(pg.l, 1) && near(pg.r, 0));
+    pg = pan_gains(0.8);
+    assert(near(pg.l, 0.4) && near(pg.r, 1));
+    pg = pan_gains(7.0);
+    assert(near(pg.l, 0) && near(pg.r, 1));
+
     std::puts("mapping_test: ok");
 }
