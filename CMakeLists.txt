@@ -12,8 +12,17 @@ find_package(OpenGL REQUIRED)
 cmake_policy(SET CMP0135 NEW)  # extracted files get extraction time, so edits to them rebuild
 include(FetchContent)
 
-# GLFW, Wayland backend only: this machine has no Xinerama/Xcursor dev headers for the X11 backend.
-set(GLFW_BUILD_X11 OFF CACHE BOOL "" FORCE)
+# GLFW: Wayland always; X11 too when every header GLFW's X11 backend needs is installed
+# (otherwise GLFW's configure would fail). Override with -DSYSONIFY_X11=ON/OFF.
+find_package(X11 QUIET)
+set(_x11_auto OFF)
+if(X11_FOUND AND X11_Xrandr_INCLUDE_PATH AND X11_Xinerama_INCLUDE_PATH AND X11_Xkb_INCLUDE_PATH
+   AND X11_Xcursor_INCLUDE_PATH AND X11_Xi_INCLUDE_PATH AND X11_Xshape_INCLUDE_PATH)
+  set(_x11_auto ON)
+endif()
+option(SYSONIFY_X11 "Build GLFW's X11 backend (runs on X11 desktops)" ${_x11_auto})
+message(STATUS "sysonify: X11 backend ${SYSONIFY_X11} (Wayland always on)")
+set(GLFW_BUILD_X11 ${SYSONIFY_X11} CACHE BOOL "" FORCE)
 set(GLFW_BUILD_WAYLAND ON CACHE BOOL "" FORCE)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -39,7 +48,8 @@ target_link_libraries(miniaudio PUBLIC Threads::Threads ${CMAKE_DL_LIBS} m)
 
 add_executable(sysonify src/main.cpp)
 target_compile_options(sysonify PRIVATE -Wall -Wextra)
-target_compile_definitions(sysonify PRIVATE SYSONIFY_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(sysonify PRIVATE SYSONIFY_VERSION="${PROJECT_VERSION}"
+                                            SYSONIFY_HAS_X11=$<BOOL:${SYSONIFY_X11}>)
 target_link_libraries(sysonify PRIVATE miniaudio imgui)
 
 # `cmake --install build` (default prefix /usr/local; use --prefix ~/.local for a per-user install):

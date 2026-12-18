@@ -78,3 +78,8 @@ double counting). On a real clean `ninja -j4` build: 92.4 CPU-s measured vs 92.4
 app id matches the launcher entry, so the window gets the icon. `--version` (0.1.0). With no reachable sound
 server, miniaudio's silent null backend used to make sysonify look broken; it now says so (terminal + banner)
 and keeps the visuals running. A failed device open is no longer fatal, and GLFW errors are printed.
+
+## 19. CI on GCC and Clang; X11 support
+GitHub Actions builds, tests and trial-installs every push and pull request with GCC and Clang on Ubuntu 24.04.
+GLFW's X11 backend is now enabled automatically when its headers are present (`-DSYSONIFY_X11` to force),
+so sysonify also runs on X11 desktops. README: live CI badge, a tested apt dependency line.

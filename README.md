@@ -10,7 +10,7 @@ spectrogram.</p>
   <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black">
   <img alt="Dear ImGui" src="https://img.shields.io/badge/GUI-Dear%20ImGui-7B3FA0">
   <img alt="miniaudio" src="https://img.shields.io/badge/audio-miniaudio-FF8C3C">
-  <img alt="tests" src="https://img.shields.io/badge/tests-10%20passing-2EA043">
+  <a href="https://github.com/udaykiriti/sysonify/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/udaykiriti/sysonify/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
@@ -32,8 +32,9 @@ the spectrogram shows the tone rising with CPU and a kick drum on each burst of 
 ---
 
 > [!NOTE]
-> sysonify is **Linux only**: it reads `/proc` and the kernel's pressure-stall (PSI) files. Its window uses
-> GLFW's **Wayland** backend, so it needs a Wayland session (KDE Plasma, GNOME, Sway, ...).
+> sysonify is **Linux only**: it reads `/proc` and the kernel's pressure-stall (PSI) files. The window
+> works on **Wayland** (KDE Plasma, GNOME, Sway, ...) and on **X11** when built with the X11 headers
+> (see [Build](#build)).
 
 ## What you hear
 
@@ -93,8 +94,16 @@ Both lines are real readings:
 
 ## Build
 
-You need CMake ≥ 3.20, Ninja, a C++20 compiler, and the development packages for Wayland
-(`wayland-client`, `wayland-cursor`, `wayland-egl`), `xkbcommon` and OpenGL/EGL.
+You need CMake ≥ 3.20, Ninja, a C++20 compiler (GCC or Clang), and the development packages for
+Wayland, xkbcommon and OpenGL/EGL. If the X11 development headers are installed as well, X11 support is
+switched on automatically. CI builds and tests with both GCC and Clang on Ubuntu 24.04 using exactly
+these packages:
+
+```sh
+sudo apt-get install cmake ninja-build pkg-config g++ \
+  libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev libgl-dev mesa-common-dev \
+  libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev   # X11: optional
+```
 
 ```sh
 cmake -S . -B build -G Ninja
@@ -105,7 +114,8 @@ ctest --test-dir build          # 10 test programs
 
 > [!NOTE]
 > The first configure downloads **GLFW 3.5.1** and **Dear ImGui 1.93.1**, so it needs network access.
-> miniaudio is already included in `third_party/`.
+> miniaudio is already included in `third_party/`. Configure prints `sysonify: X11 backend ON|OFF`;
+> force it with `-DSYSONIFY_X11=ON` or `OFF`.
 
 > [!TIP]
 > On a laptop with limited RAM, keep the job count small (`-j4` or lower). The dependencies are small, but a
@@ -214,7 +224,8 @@ Development history is in [CHANGELOG.md](CHANGELOG.md), one numbered entry per s
 - [x] Record, replay and WAV export
 - [ ] **eBPF backend:** per-event timing and per-process attribution for the drums, in a small privileged
   helper with `CAP_BPF`
-- [ ] X11 window support (GLFW's X11 backend needs Xinerama and Xcursor development headers)
+- [x] X11 window support (switched on automatically when its headers are installed)
+- [x] Installable: launcher entry, icon, man page; CI on GCC and Clang
 
 ## License
 
