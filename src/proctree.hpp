@@ -61,7 +61,8 @@ inline std::optional<ProcStat> parse_proc_stat(const std::string& line) {
         p = tok_end;
     }
     s.ticks = utime + stime;
-    s.cticks = static_cast<unsigned long long>(std::max(0LL, cutime) + std::max(0LL, cstime));
+    // Widen before adding: two huge signed fields would overflow (UB) in long long.
+    s.cticks = static_cast<unsigned long long>(std::max(0LL, cutime)) + static_cast<unsigned long long>(std::max(0LL, cstime));
     return s;
 }
 

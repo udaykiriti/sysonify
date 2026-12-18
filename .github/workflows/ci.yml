@@ -7,12 +7,16 @@ on:
 
 jobs:
   build-and-test:
-    name: ${{ matrix.compiler }}
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        compiler: [g++, clang++]
+        include:
+          - {name: g++, cc: gcc, cxx: g++, sanitize: ''}
+          - {name: clang++, cc: clang, cxx: clang++, sanitize: ''}
+          - {name: asan+ubsan, cc: clang, cxx: clang++, sanitize: 'address,undefined'}
+          - {name: tsan, cc: clang, cxx: clang++, sanitize: thread}
     steps:
       - uses: actions/checkout@v4
 
@@ -25,8 +29,16 @@ jobs:
             libegl-dev libgl-dev mesa-common-dev \
             libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev
 
+      # The runner's 32-bit mmap ASLR breaks the sanitizers' fixed shadow-memory layout.
+      - name: Reduce ASLR entropy for sanitizers
+        if: matrix.sanitize != ''
+        run: sudo sysctl vm.mmap_rnd_bits=28
+
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_BUILD_TYPE=RelWithDebInfo
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DSYSONIFY_WERROR=ON -DSYSONIFY_SANITIZE=${{ matrix.sanitize }}
 
       - name: Build
         run: cmake --build build -j4
@@ -35,6 +47,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
       - name: Install
+        if: matrix.sanitize == ''
         run: |
           cmake --install build --prefix "$RUNNER_TEMP/inst"
           "$RUNNER_TEMP/inst/bin/sysonify" --version

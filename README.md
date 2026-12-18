@@ -112,9 +112,14 @@ sudo apt-get install cmake ninja-build pkg-config g++ \
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build -j4
-ctest --test-dir build          # 10 test programs
+ctest --test-dir build          # 13 test programs
 ./build/sysonify
 ```
+
+> [!TIP]
+> **Sanitizers and strict warnings**, as CI runs them:
+> `cmake -B build-asan -DCMAKE_CXX_COMPILER=clang++ -DSYSONIFY_SANITIZE=address,undefined -DSYSONIFY_WERROR=ON`
+> (or `-DSYSONIFY_SANITIZE=thread`), then build and `ctest` as above.
 
 > [!NOTE]
 > The first configure downloads **GLFW 3.5.1** and **Dear ImGui 1.93.1**, so it needs network access.

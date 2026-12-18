@@ -96,3 +96,11 @@ quiet tick, not a spike). Monitor tab: a per-core heat strip over the last 30 s.
 core plays a pentatonic note in the drone's key, level = load², 400 ms glide, spread across the stereo field,
 real-time safe. Recordings keep their CSV format. Test: `cpu_test`, plus chord and settings checks.
 Work done by a parallel agent; reviewed and merged here.
+
+## 22. Sanitizers, strict warnings, concurrency and fuzz tests
+`SYSONIFY_SANITIZE` (address,undefined or thread) and `SYSONIFY_WERROR` apply to sysonify's own code only. CI
+now runs four jobs: GCC, Clang, ASan+UBSan and TSan, all with `-Werror`. New `concurrency_test` (ring, scope tap,
+hit counters and the full sampler → render → GUI pipeline; shown to catch a race when a release store is
+weakened) and `parsers_fuzz_test` (six parsers, thousands of mutated inputs). Bugs they found and fixed: a signed
+overflow adding huge cutime+cstime, and CSV values above FLT_MAX turning into inf. Merged main passes all 13 tests
+plain, under ASan+UBSan and under TSan. Work done by a parallel agent; reviewed and merged here.

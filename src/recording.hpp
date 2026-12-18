@@ -1,6 +1,7 @@
 #pragma once
 // Sessions: metrics recorded every 100 ms to CSV, loaded back for replay, rendered offline to WAV.
 #include <atomic>
+#include <cfloat>
 #include <cmath>
 #include <cstdlib>
 #include <ctime>
@@ -26,7 +27,7 @@ inline void write_row(std::ostream& o, double t, const Metrics& m) {
 }
 
 // Recordings are files a user can edit or download, so every value is checked: ratios are clamped
-// to 0..1, rates must be finite and non-negative. Fills `err` with the first bad line.
+// to 0..1, rates must be finite, non-negative and fit a float. Fills `err` with the first bad line.
 inline std::optional<std::vector<Metrics>> parse_recording(std::istream& in, std::string& err) {
     std::vector<Metrics> out;
     std::string line;
@@ -49,7 +50,7 @@ inline std::optional<std::vector<Metrics>> parse_recording(std::istream& in, std
                 err = "line " + std::to_string(lineno) + ": not a number: '" + cell + "'";
                 return std::nullopt;
             }
-            if (!std::isfinite(v[n]) || v[n] < 0) {
+            if (!std::isfinite(v[n]) || v[n] < 0 || v[n] > FLT_MAX) {  // stored as float: must fit one
                 err = "line " + std::to_string(lineno) + ": value out of range";
                 return std::nullopt;
             }

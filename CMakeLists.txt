@@ -46,8 +46,20 @@ add_library(miniaudio STATIC src/miniaudio_impl.c)
 target_include_directories(miniaudio SYSTEM PUBLIC third_party)
 target_link_libraries(miniaudio PUBLIC Threads::Threads ${CMAKE_DL_LIBS} m)
 
+# Checks for sysonify's own code only; the fetched GLFW/ImGui and miniaudio build as usual.
+set(SYSONIFY_SANITIZE "" CACHE STRING "Sanitizers for sysonify and its tests: empty, address,undefined, or thread")
+option(SYSONIFY_WERROR "Treat warnings as errors in sysonify and its tests" OFF)
+function(sysonify_checks target)
+  target_compile_options(${target} PRIVATE -Wall -Wextra $<$<BOOL:${SYSONIFY_WERROR}>:-Werror>)
+  if(SYSONIFY_SANITIZE)
+    # no-recover: a UBSan finding fails the test instead of only printing
+    target_compile_options(${target} PRIVATE -fsanitize=${SYSONIFY_SANITIZE} -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    target_link_options(${target} PRIVATE -fsanitize=${SYSONIFY_SANITIZE})
+  endif()
+endfunction()
+
 add_executable(sysonify src/main.cpp)
-target_compile_options(sysonify PRIVATE -Wall -Wextra)
+sysonify_checks(sysonify)
 target_compile_definitions(sysonify PRIVATE SYSONIFY_VERSION="${PROJECT_VERSION}"
                                             SYSONIFY_HAS_X11=$<BOOL:${SYSONIFY_X11}>)
 target_link_libraries(sysonify PRIVATE miniaudio imgui)
@@ -63,11 +75,14 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/sysonify.1 DESTINATION ${CMAKE_INSTALL
 install(FILES packaging/io.github.udaykiriti.sysonify.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 
 enable_testing()
-foreach(t cpu_test ring_test psi_test mapping_test proctree_test events_test recording_test settings_test scope_test status_test capture_test)
+foreach(t cpu_test ring_test psi_test mapping_test proctree_test events_test recording_test settings_test scope_test
+          status_test capture_test concurrency_test parsers_fuzz_test)
   add_executable(${t} tests/${t}.cpp)
   target_include_directories(${t} PRIVATE src)
-  target_compile_options(${t} PRIVATE -Wall -Wextra -UNDEBUG)  # keep asserts in release builds
+  sysonify_checks(${t})
+  target_compile_options(${t} PRIVATE -UNDEBUG)  # keep asserts in release builds
   target_link_libraries(${t} PRIVATE Threads::Threads)
   add_test(NAME ${t} COMMAND ${t})
 endforeach()
 target_link_libraries(recording_test PRIVATE miniaudio)  # WAV export
+target_link_libraries(parsers_fuzz_test PRIVATE miniaudio)  # recording.hpp
