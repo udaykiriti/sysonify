@@ -11,6 +11,7 @@ spectrogram.</p>
   <img alt="Dear ImGui" src="https://img.shields.io/badge/GUI-Dear%20ImGui-7B3FA0">
   <img alt="miniaudio" src="https://img.shields.io/badge/audio-miniaudio-FF8C3C">
   <img alt="tests" src="https://img.shields.io/badge/tests-10%20passing-2EA043">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
 <p align="center"><img src="docs/screenshots/hero.png" alt="sysonify following a ninja build: visualizer and monitor tabs" width="100%"></p>
@@ -18,21 +19,46 @@ spectrogram.</p>
 <p align="center"><sub>Captured while following a real <code>ninja -j4</code> build. Four compilers each use a full core, and
 the spectrogram shows the tone rising with CPU and a kick drum on each burst of disk activity.</sub></p>
 
+<p align="center">
+  <a href="#what-you-hear">What you hear</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#build">Build</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="docs/ARCHITECTURE.md">Architecture</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
 ---
+
+> [!NOTE]
+> sysonify is **Linux only**: it reads `/proc` and the kernel's pressure-stall (PSI) files. Its window uses
+> GLFW's **Wayland** backend, so it needs a Wayland session (KDE Plasma, GNOME, Sway, ...).
 
 ## What you hear
 
 | Sound | Driven by | Source |
 |---|---|---|
-| 🎵 **Tone**: 110 → 880 Hz | CPU load (or any metric you pick) | `/proc/stat` |
-| 🌫️ **Drone**: louder and wider | Memory stall time (PSI) | `/proc/pressure/memory` |
-| 🥁 **Hi-hat** (right) | Context switches/s | `/proc/stat` `ctxt` |
-| 🔔 **Tick** (left) | Page faults/s | `/proc/vmstat` `pgfault` |
-| 💥 **Kick** (centre) | Disk I/O | `/proc/diskstats` |
+| **Tone**: 110 → 880 Hz | CPU load (or any metric you pick) | `/proc/stat` |
+| **Drone**: louder and wider | Memory stall time (PSI) | `/proc/pressure/memory` |
+| **Hi-hat** (right) | Context switches/s | `/proc/stat` `ctxt` |
+| **Tick** (left) | Page faults/s | `/proc/vmstat` `pgfault` |
+| **Kick** (centre) | Disk I/O | `/proc/diskstats` |
 
 Each sound can be driven by any of the machine-wide metrics or by the **followed process tree**: its share
 of the CPU or its RAM. The drums are silent below a threshold you set, then add 4 hits/s each time the rate
 doubles. You hear "how many times busier than usual", not the raw count.
+
+Here is the terminal status line on an idle machine (red) and in the middle of a `ninja -j4` build (green).
+Both lines are real readings:
+
+```diff
+- CPU   2.5% ->  116 Hz | mem stall  0.0% | ctxt   9337/s | faults    602/s | disk      0 KB/s
++ CPU  36.1% ->  233 Hz | mem stall  0.0% | ctxt   8447/s | faults   2625/s | disk      0 KB/s | followed 9 procs 32.9% CPU  9.9% RAM
+```
+
+> [!WARNING]
+> **Start with your volume low**, especially on headphones. A busy machine can fire all three drums at once,
+> and the mix is limited only at full scale. Each voice has its own volume slider on the **Sound** tab.
 
 ## Features
 
@@ -44,10 +70,7 @@ doubles. You hear "how many times busier than usual", not the raw count.
 - **Sessions:** record the metrics to CSV, replay them through the synth, or **export a WAV**.
 - **Settings are saved** to `~/.config/sysonify/settings.ini`. Ctrl+C closes recordings and saves settings
   cleanly.
-- **Terminal status line** when run from a terminal:
-  ```
-  CPU   2.5% ->  116 Hz | mem stall  0.0% | ctxt   9337/s | faults    602/s | disk      0 KB/s
-  ```
+- **Terminal status line** when run from a terminal. When the output is piped, nothing is printed.
 - **Real-time safe audio:** the audio thread never locks or allocates. Measurements reach it through a
   lock-free ring, and settings through atomics. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -64,11 +87,8 @@ doubles. You hear "how many times busier than usual", not the raw count.
 
 ## Build
 
-Linux only: it reads `/proc` and PSI. The GLFW window uses the **Wayland** backend.
-
 You need CMake ≥ 3.20, Ninja, a C++20 compiler, and the development packages for Wayland
-(`wayland-client`, `wayland-cursor`, `wayland-egl`), `xkbcommon` and OpenGL/EGL. GLFW 3.5.1 and Dear ImGui
-1.93.1 are downloaded and built by CMake. miniaudio is included in `third_party/`.
+(`wayland-client`, `wayland-cursor`, `wayland-egl`), `xkbcommon` and OpenGL/EGL.
 
 ```sh
 cmake -S . -B build -G Ninja
@@ -76,6 +96,14 @@ cmake --build build -j4
 ctest --test-dir build          # 10 test programs
 ./build/sysonify
 ```
+
+> [!NOTE]
+> The first configure downloads **GLFW 3.5.1** and **Dear ImGui 1.93.1**, so it needs network access.
+> miniaudio is already included in `third_party/`.
+
+> [!TIP]
+> On a laptop with limited RAM, keep the job count small (`-j4` or lower). The dependencies are small, but a
+> full rebuild still compiles about 70 files.
 
 ## Usage
 
@@ -86,13 +114,51 @@ sysonify --tab visualizer --mute           # open on a tab; --mute draws the sou
 sysonify --screenshot shot.ppm --delay 10  # save the window after 10 s and quit (settings untouched)
 ```
 
-A typical session: run `sysonify --follow ninja`, start your build in another terminal, and listen. The
-tone climbs as the build fills the cores, the hi-hat speeds up with scheduler activity, and the kick
-marks bursts of disk activity.
+> [!TIP]
+> Run `sysonify --follow ninja`, start your build in another terminal, and listen. The tone climbs as the
+> build fills the cores, the hi-hat speeds up with scheduler activity, and the kick marks bursts of disk
+> activity. Following costs about 1% of one core.
 
-**Recordings** go to `~/sysonify-recordings/session-YYYYmmdd-HHMMSS.csv`, one row per 100 ms
-(`t,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors`). **Export WAV** renders one with your current
-settings, at 48 kHz stereo, next to the CSV. It never overwrites an existing file.
+<details>
+<summary><b>Command-line reference</b></summary>
+
+| Option | Meaning |
+|---|---|
+| `--follow NAME\|PID` | Follow this process name or PID, plus all its descendants. Overrides the saved target for this run. |
+| `--tab monitor\|sound\|visualizer\|session` | Tab to open on. |
+| `--mute` | Render the sound (the visualizers still show it) but play silence. |
+| `--screenshot FILE.ppm` | Save the window as a PPM image after `--delay` seconds, then quit. Settings are not saved. |
+| `--delay SECONDS` | Wait before the screenshot (default 3). |
+| `--help` | Show usage and exit 0. Unknown options exit 2. |
+
+Convert a screenshot with `magick shot.ppm shot.png`.
+</details>
+
+<details>
+<summary><b>Recording format</b></summary>
+
+Recordings go to `~/sysonify-recordings/session-YYYYmmdd-HHMMSS.csv`, one row per 100 ms:
+
+```csv
+t,cpu,mem,tree_cpu,tree_mem,ctxt,faults,sectors
+0,0.025,0,0,0,9337,602,0
+0.1,0.361,0,0.329,0.099,8447,2625,0
+```
+
+`cpu`, `mem`, `tree_cpu` and `tree_mem` are fractions from 0 to 1. `ctxt` and `faults` are per second.
+`sectors` is 512-byte disk sectors per second. **Export WAV** renders a recording with your current
+settings, at 48 kHz stereo, next to the CSV.
+</details>
+
+> [!IMPORTANT]
+> **Upgrading from an older build?** The default hi-hat threshold went from 3,000 to 20,000 context
+> switches/s, because sysonify itself causes about 10,000/s while it runs. Settings saved by an older build
+> keep the old value. Press **Sound → Reset sound settings** to get the new defaults.
+
+> [!CAUTION]
+> **Don't run sysonify with `sudo`.** Audio goes through your user session's PipeWire/PulseAudio server,
+> which a root process usually can't reach, and nothing in sysonify needs root. Any future eBPF support
+> will live in a small separate helper with only `CAP_BPF`.
 
 ## Project layout
 
@@ -113,6 +179,18 @@ Development history is in [CHANGELOG.md](CHANGELOG.md), one numbered entry per s
 
 ## Roadmap
 
-- **eBPF backend:** per-event timing and per-process attribution for the drums, in a small privileged
-  helper with `CAP_BPF`, so the audio app keeps running as a normal user.
-- X11 window support (GLFW's X11 backend needs Xinerama and Xcursor development headers).
+- [x] Tone, drone and drums driven by `/proc`
+- [x] Follow a process tree, with a top-processes table
+- [x] Visualizers: waveform, spectrum, spectrogram
+- [x] Record, replay and WAV export
+- [ ] **eBPF backend:** per-event timing and per-process attribution for the drums, in a small privileged
+  helper with `CAP_BPF`
+- [ ] X11 window support (GLFW's X11 backend needs Xinerama and Xcursor development headers)
+
+## License
+
+[MIT](LICENSE) © 2026 udaykiriti.
+
+Bundled and downloaded dependencies keep their own licenses: **miniaudio** (public domain or MIT-0, in
+`third_party/`), **Dear ImGui** (MIT) and **GLFW** (zlib/libpng). The last two are downloaded at configure
+time.

@@ -61,3 +61,9 @@ README with screenshots captured while following a real `ninja -j4` build, and `
 with a thread diagram. New theme: purple/orange accents, a colour per signal, rounded controls, Noto Sans or
 DejaVu Sans when installed. Command line: `--tab`, `--follow`, `--mute`, `--screenshot FILE.ppm --delay S`
 (screenshots never save settings); `--help` exits 0, bad options exit 2. Test: `capture_test`.
+
+## 16. MIT license, docs polish
+MIT `LICENSE`. README: no emojis; GitHub note/tip/important/warning/caution boxes (Linux/Wayland only, volume,
+upgrading thresholds, never run with sudo); idle vs build status line as a red/green diff; table of contents;
+collapsible command-line reference and CSV format; roadmap checklist; license section crediting bundled
+dependencies. ARCHITECTURE: real-time-safety warning for `render()`, a note on short-lived processes, a testing tip.

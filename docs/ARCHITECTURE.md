@@ -29,7 +29,7 @@ flowchart LR
     S -- "atomics + mutex<br/>(latest values, top list)" --> G
     G -- "Params<br/>atomic floats" --> A
     A -- "ScopeTap<br/>atomic sample ring" --> G
-    A --> OUT(("🔊"))
+    A --> OUT(("speakers"))
 ```
 
 ## How data moves between threads
@@ -47,6 +47,12 @@ the window is hidden, and the sound has to keep following the machine anyway.
 
 ## The synth (`synth.hpp`)
 
+> [!WARNING]
+> **Keep `render()` real-time safe.** It runs on the audio thread: no `new`/`malloc`, no growing
+> `std::vector` or `std::string`, no locks, no file or console I/O, no syscalls. Breaking this rule causes
+> occasional audible dropouts, not crashes, so tests won't catch it. Pass new settings through `Params`
+> atomics and new measurements through `Metrics`.
+
 `render(Synth&, float* out, frames, channels)` is the whole engine. Live playback (the miniaudio callback)
 and offline **Export WAV** both call it, so an export sounds exactly like what you heard.
 
@@ -61,6 +67,10 @@ and offline **Export WAV** both call it, so an export sounds exactly like what y
   level. Each channel is then soft-clipped with `tanh`.
 
 ## Following a process tree (`proctree.hpp`)
+
+> [!NOTE]
+> CPU time used by a process that starts *and* exits between two samples (under 100 ms) is not counted.
+> Short-lived compiler steps can be missed this way. Only exec/exit events from eBPF would fix this.
 
 Each tick reads `/proc/<pid>/stat` only for processes already in the tree and for PIDs it hasn't seen
 before. A full rescan runs once a second. This is safe because a process outside the tree can't become
@@ -82,6 +92,10 @@ core.
 | WAV exports | next to the CSV | Never overwrites: adds `-1`, `-2`, … to the name. |
 
 ## Tests
+
+> [!TIP]
+> Run one test with its output shown: `ctest --test-dir build -R proctree --output-on-failure`. Each test
+> is also a plain program you can run directly, for example `./build/proctree_test`.
 
 Each module has a self-checking program in `tests/` that keeps its asserts in release builds. `ctest` runs
 them all. Several use the real system: following a forked busy child, an `exec` into a new name, sampling
