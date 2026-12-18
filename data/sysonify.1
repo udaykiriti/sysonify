@@ -7,6 +7,7 @@ sysonify \- hear your machine: system activity as sound
 [\fB\-\-tab\fR \fBmonitor\fR|\fBsound\fR|\fBvisualizer\fR|\fBsession\fR]
 [\fB\-\-mute\fR]
 [\fB\-\-osc\fR \fIHOST\fR:\fIPORT\fR]
+[\fB\-\-replay\fR \fIFILE.csv\fR]
 [\fB\-\-screenshot\fR \fIFILE.ppm\fR [\fB\-\-delay\fR \fISECONDS\fR]]
 .br
 .B sysonify
@@ -25,7 +26,7 @@ Any sound can instead follow one process tree, such as a build, by name or PID.
 .PP
 The window has four tabs: \fBMonitor\fR (graphs and a top-processes table),
 \fBSound\fR (what drives each voice and how loud it is), \fBVisualizer\fR (waveform,
-spectrum, spectrogram) and \fBSession\fR (record, replay, export WAV, OSC output).
+spectrum, spectrogram) and \fBSession\fR (record, replay with pause, seek, speed and loop, export WAV, OSC output).
 When run from a terminal, a one-line status of the live numbers is printed.
 .SH OPTIONS
 .TP
@@ -42,6 +43,9 @@ Render the sound for the visualizers but play silence (\fBM\fR in the window unm
 .BR \-\-osc " " \fIHOST\fR:\fIPORT\fR
 Send the metrics as OSC 1.0 messages over UDP (IPv4) to \fIHOST\fR:\fIPORT\fR every 100 ms,
 for this run only (the target saved from the Session tab is kept). See \fBOSC\fR.
+.TP
+.BR \-\-replay " " \fIFILE.csv\fR
+Start replaying a recording, as the \fBReplay\fR button on the Session tab does.
 .TP
 .BR \-\-screenshot " " \fIFILE.ppm\fR
 Save the window as a binary PPM image after \fB\-\-delay\fR seconds (default 3) and quit.
@@ -69,6 +73,12 @@ Toggle fullscreen.
 .TP
 .BR ? ", " F1
 Show these shortcuts.
+.TP
+.B Space
+While a recording is replaying, pause or resume it. Paused, the sound holds steady.
+.TP
+.BR Left ", " Right
+While a recording is replaying, seek 5 seconds back or forward.
 .SH SOUND
 The Sound tab sets the key: a \fBRoot\fR note (C to B; the drone plays it, default A at 55\ Hz) and a
 \fBScale\fR (major pentatonic, the default; minor pentatonic, major, natural minor, dorian, whole-tone)
