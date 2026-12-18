@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(sysonify LANGUAGES C CXX)
+project(sysonify VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -39,7 +39,17 @@ target_link_libraries(miniaudio PUBLIC Threads::Threads ${CMAKE_DL_LIBS} m)
 
 add_executable(sysonify src/main.cpp)
 target_compile_options(sysonify PRIVATE -Wall -Wextra)
+target_compile_definitions(sysonify PRIVATE SYSONIFY_VERSION="${PROJECT_VERSION}")
 target_link_libraries(sysonify PRIVATE miniaudio imgui)
+
+# `cmake --install build` (default prefix /usr/local; use --prefix ~/.local for a per-user install):
+# the binary, a launcher entry, the icon and a man page.
+include(GNUInstallDirs)
+configure_file(data/sysonify.1 ${CMAKE_CURRENT_BINARY_DIR}/sysonify.1 @ONLY)
+install(TARGETS sysonify RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES data/sysonify.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES data/sysonify.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/sysonify.1 DESTINATION ${CMAKE_INSTALL_MANDIR}/man1)
 
 enable_testing()
 foreach(t ring_test psi_test mapping_test proctree_test events_test recording_test settings_test scope_test status_test capture_test)

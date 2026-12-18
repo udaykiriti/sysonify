@@ -38,6 +38,14 @@
 
 namespace {
 
+#ifndef SYSONIFY_VERSION
+#define SYSONIFY_VERSION "dev"
+#endif
+#ifndef SYSONIFY_HAS_X11
+#define SYSONIFY_HAS_X11 0
+#endif
+constexpr bool kHasX11 = SYSONIFY_HAS_X11;
+
 bool g_mute = false;  // --mute: render (the visualizers still see it) but send silence. Set before audio starts.
 
 void audio_callback(ma_device* dev, void* out, const void*, ma_uint32 frames) {
@@ -60,7 +68,7 @@ struct Options {
 constexpr const char* kTabNames[] = {"monitor", "sound", "visualizer", "session"};
 
 void usage() {
-    std::puts("usage: sysonify [--tab monitor|sound|visualizer|session] [--follow NAME|PID] [--mute]\n"
+    std::puts("usage: sysonify [--tab monitor|sound|visualizer|session] [--follow NAME|PID] [--mute] [--version]\n"
               "                [--screenshot FILE.ppm [--delay SECONDS]]\n"
               "  --screenshot  save the window after DELAY seconds (default 3) and quit; settings are not saved");
 }
@@ -72,6 +80,9 @@ bool parse_options(int argc, char** argv, Options& o) {
         auto value = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
         if (a == "--help" || a == "-h") {
             usage();
+            std::exit(0);
+        } else if (a == "--version" || a == "-V") {
+            std::printf("sysonify %s\n", SYSONIFY_VERSION);
             std::exit(0);
         } else if (a == "--mute") {
             o.mute = true;
@@ -210,6 +221,7 @@ struct Ui {
     Vis vis;
     bool fast = false;  // the visualizer tab is open: redraw at ~30 fps instead of 10
     int select_tab = -1;  // tab to force on the next frame (from --tab), -1 = none
+    bool audio_running = true;
     unsigned seen = 0;
     char follow[64] = "";
 
@@ -375,7 +387,16 @@ void monitor_tab(Shared& sh, Ui& ui) {
     }
 }
 
-void sound_tab(Params& p, const Metrics& m) {
+void no_audio_banner(bool audio_running) {
+    if (audio_running) return;
+    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 170, 90, 255));
+    ImGui::TextWrapped("No audio output: sysonify is running silently. Check that PipeWire or PulseAudio is "
+                       "running, then restart sysonify.");
+    ImGui::PopStyleColor();
+}
+
+void sound_tab(Params& p, const Metrics& m, bool audio_running) {
+    no_audio_banner(audio_running);
     ImGui::SeparatorText("Tone");
     source_combo("Source##tone", p.tone_src);
     slider("Volume##tone", p.tone_vol, 0.f, 0.5f);
@@ -493,11 +514,12 @@ void draw_ui(Params& p, Shared& sh, Ui& ui) {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Sound", nullptr, flags(1))) {
-            sound_tab(p, ui.m);
+            sound_tab(p, ui.m, ui.audio_running);
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Visualizer", nullptr, flags(2))) {
             ui.fast = true;
+            no_audio_banner(ui.audio_running);
             visualizer_tab(ui.vis);
             ImGui::EndTabItem();
         }
@@ -593,25 +615,35 @@ int main(int argc, char** argv) {
     cfg.dataCallback = audio_callback;
     cfg.pUserData = &synth;
 
+    // No audio device (headless box, broken PipeWire) is not fatal: everything else still works,
+    // and the Sound and Visualizer tabs say why they are silent.
     ma_device dev;
-    if (ma_device_init(nullptr, &cfg, &dev) != MA_SUCCESS) {
-        std::fprintf(stderr, "sysonify: could not open an audio output device\n");
-        return 1;
+    const bool audio_ok = ma_device_init(nullptr, &cfg, &dev) == MA_SUCCESS;
+    if (audio_ok) {
+        synth.sample_rate = dev.sampleRate;
+    } else {
+        std::fprintf(stderr, "sysonify: no audio output device; running without sound\n");
     }
-    synth.sample_rate = dev.sampleRate;
+    auto close_audio = [&] {
+        if (audio_ok) ma_device_uninit(&dev);
+    };
 
+    glfwSetErrorCallback([](int code, const char* msg) { std::fprintf(stderr, "sysonify: GLFW %d: %s\n", code, msg); });
     if (!glfwInit()) {
-        std::fprintf(stderr, "sysonify: could not start GLFW (no Wayland display?)\n");
-        ma_device_uninit(&dev);
+        std::fprintf(stderr, "sysonify: could not start the window system. sysonify needs a Wayland session%s.\n",
+                     kHasX11 ? " or an X11 display" : "");
+        close_audio();
         return 1;
     }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
+    glfwWindowHintString(GLFW_WAYLAND_APP_ID, "sysonify");  // matches sysonify.desktop: launcher icon + name
+    glfwWindowHintString(GLFW_X11_CLASS_NAME, "sysonify");
     GLFWwindow* win = glfwCreateWindow(600, 860, "sysonify", nullptr, nullptr);
     if (!win) {
         std::fprintf(stderr, "sysonify: could not create a window\n");
         glfwTerminate();
-        ma_device_uninit(&dev);
+        close_audio();
         return 1;
     }
     glfwMakeContextCurrent(win);
@@ -624,9 +656,13 @@ int main(int argc, char** argv) {
     ImGui_ImplGlfw_InitForOpenGL(win, true);
     ImGui_ImplOpenGL3_Init("#version 130");
 
-    if (ma_device_start(&dev) != MA_SUCCESS) {
-        std::fprintf(stderr, "sysonify: could not start the audio device\n");
-    }
+    const bool started = audio_ok && ma_device_start(&dev) == MA_SUCCESS;
+    if (audio_ok && !started) std::fprintf(stderr, "sysonify: could not start the audio device\n");
+    // With no sound server, miniaudio quietly falls back to its null backend: a fake device that keeps
+    // time (so the visualizers still run) but plays nothing. Say so instead of looking broken.
+    const bool null_backend = audio_ok && ma_device_get_context(&dev)->backend == ma_backend_null;
+    if (null_backend) std::fprintf(stderr, "sysonify: no sound server found; running silently (visuals only)\n");
+    const bool audio_running = started && !null_backend;
 
     // Sampling runs on its own thread: on Wayland, glfwSwapBuffers can block while the window is
     // hidden, and the sound must keep following the machine regardless.
@@ -748,6 +784,7 @@ int main(int argc, char** argv) {
     ui.vis.tap = &tap;
     ui.vis.hits = &synth.hits;
     ui.vis.sample_rate = static_cast<float>(synth.sample_rate);
+    ui.audio_running = audio_running;
     std::snprintf(ui.follow, sizeof ui.follow, "%s", sh.follow.c_str());
     ui.select_tab = opt.tab;
     const auto shot_at = std::chrono::steady_clock::now() + std::chrono::duration<double>(opt.delay);
@@ -804,7 +841,7 @@ int main(int argc, char** argv) {
     if (opt.screenshot.empty() && !save_settings(params, ui.follow, settings_file))
         std::fprintf(stderr, "sysonify: could not save settings to %s\n", settings_file.c_str());
     if (ui.export_thread.joinable()) ui.export_thread.join();  // it reads `params`, so finish first
-    ma_device_uninit(&dev);  // stop audio before tearing down anything it could touch
+    close_audio();  // stop audio before tearing down anything it could touch
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();

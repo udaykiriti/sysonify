@@ -72,3 +72,9 @@ dependencies. ARCHITECTURE: real-time-safety warning for `render()`, a note on s
 Tree CPU now includes reaped children's time (`cutime`/`cstime`), minus what a child already contributed
 while alive. Busy children lasting 25 ms read 0.14 cores before and 1.00 now; 350 ms children read 0.99 (no
 double counting). On a real clean `ninja -j4` build: 92.4 CPU-s measured vs 92.44 from `time` (old code: 5% low).
+
+## 18. Installable app: launcher entry, icon, man page, version; works without sound
+`cmake --install` puts the binary, a `.desktop` launcher entry, an SVG icon and a man page in place; the Wayland
+app id matches the launcher entry, so the window gets the icon. `--version` (0.1.0). With no reachable sound
+server, miniaudio's silent null backend used to make sysonify look broken; it now says so (terminal + banner)
+and keeps the visuals running. A failed device open is no longer fatal, and GLFW errors are printed.

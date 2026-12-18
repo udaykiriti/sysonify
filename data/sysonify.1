@@ -1,0 +1,60 @@
+.TH SYSONIFY 1 "2026-12-18" "sysonify @VERSION@" "User Commands"
+.SH NAME
+sysonify \- hear your machine: system activity as sound
+.SH SYNOPSIS
+.B sysonify
+[\fB\-\-follow\fR \fINAME\fR|\fIPID\fR]
+[\fB\-\-tab\fR \fBmonitor\fR|\fBsound\fR|\fBvisualizer\fR|\fBsession\fR]
+[\fB\-\-mute\fR]
+[\fB\-\-screenshot\fR \fIFILE.ppm\fR [\fB\-\-delay\fR \fISECONDS\fR]]
+.br
+.B sysonify
+\fB\-\-help\fR | \fB\-\-version\fR
+.SH DESCRIPTION
+.B sysonify
+turns system activity into sound and shows it in a window.
+CPU load sets the pitch of a tone, memory pressure (PSI) drives a low drone, and
+context switches, page faults and disk I/O play a hi-hat, a tick and a kick drum.
+Any sound can instead follow one process tree, such as a build, by name or PID.
+.PP
+The window has four tabs: \fBMonitor\fR (graphs and a top-processes table),
+\fBSound\fR (what drives each voice and how loud it is), \fBVisualizer\fR (waveform,
+spectrum, spectrogram) and \fBSession\fR (record, replay, export WAV).
+When run from a terminal, a one-line status of the live numbers is printed.
+.SH OPTIONS
+.TP
+.BR \-\-follow " " \fINAME\fR | \fIPID\fR
+Follow processes named \fINAME\fR (or the process \fIPID\fR) and all their descendants.
+Overrides the saved target for this run.
+.TP
+.BR \-\-tab " " \fITAB\fR
+Open on \fBmonitor\fR, \fBsound\fR, \fBvisualizer\fR or \fBsession\fR.
+.TP
+.B \-\-mute
+Render the sound for the visualizers but play silence.
+.TP
+.BR \-\-screenshot " " \fIFILE.ppm\fR
+Save the window as a binary PPM image after \fB\-\-delay\fR seconds (default 3) and quit.
+Settings are not saved in this mode.
+.TP
+.BR \-h ", " \-\-help
+Print usage and exit.
+.TP
+.BR \-V ", " \-\-version
+Print the version and exit.
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/sysonify/settings.ini
+Sound settings and the follow target, saved on exit (default \fI~/.config/sysonify/\fR).
+.TP
+.I ~/sysonify-recordings/session-*.csv
+Recorded sessions; exported WAV files are written next to them.
+.SH EXIT STATUS
+0 on success, 1 if the window could not be opened or a screenshot could not be written,
+2 on a bad command line.
+.SH NOTES
+Linux only: metrics come from \fI/proc\fR and \fI/proc/pressure/memory\fR.
+Do not run sysonify as root; it needs no privileges, and audio goes through the user's sound server.
+.SH SEE ALSO
+.BR top (1),
+.BR proc (5)

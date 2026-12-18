@@ -23,6 +23,7 @@ the spectrogram shows the tone rising with CPU and a kick drum on each burst of 
   <a href="#what-you-hear">What you hear</a> ·
   <a href="#features">Features</a> ·
   <a href="#build">Build</a> ·
+  <a href="#install">Install</a> ·
   <a href="#usage">Usage</a> ·
   <a href="docs/ARCHITECTURE.md">Architecture</a> ·
   <a href="CHANGELOG.md">Changelog</a>
@@ -55,6 +56,11 @@ Both lines are real readings:
 - CPU   2.5% ->  116 Hz | mem stall  0.0% | ctxt   9337/s | faults    602/s | disk      0 KB/s
 + CPU  36.1% ->  233 Hz | mem stall  0.0% | ctxt   8447/s | faults   2625/s | disk      0 KB/s | followed 9 procs 32.9% CPU  9.9% RAM
 ```
+
+> [!NOTE]
+> **No sound?** If no sound server (PipeWire, PulseAudio, JACK) can be reached, sysonify still starts, says so
+> in the terminal and in an orange banner, and keeps every graph and visualizer running. It doesn't fail
+> silently.
 
 > [!WARNING]
 > **Start with your volume low**, especially on headphones. A busy machine can fire all three drums at once,
@@ -105,6 +111,28 @@ ctest --test-dir build          # 10 test programs
 > On a laptop with limited RAM, keep the job count small (`-j4` or lower). The dependencies are small, but a
 > full rebuild still compiles about 70 files.
 
+## Install
+
+```sh
+cmake --install build --prefix ~/.local     # just for you, no root needed
+# or system-wide:  sudo cmake --install build
+```
+
+This installs four files:
+
+| File | Purpose |
+|---|---|
+| `bin/sysonify` | the program |
+| `share/applications/sysonify.desktop` | puts **sysonify** in your app launcher, under System |
+| `share/icons/hicolor/scalable/apps/sysonify.svg` | the launcher and taskbar icon |
+| `share/man/man1/sysonify.1` | `man sysonify` |
+
+> [!TIP]
+> With `--prefix ~/.local`, make sure `~/.local/bin` is on your `PATH`. Most distributions add it
+> automatically once the folder exists; log out and back in if the launcher doesn't show the icon at first.
+
+To uninstall, delete those four files: `cat build/install_manifest.txt | xargs rm`.
+
 ## Usage
 
 ```sh
@@ -129,7 +157,8 @@ sysonify --screenshot shot.ppm --delay 10  # save the window after 10 s and quit
 | `--mute` | Render the sound (the visualizers still show it) but play silence. |
 | `--screenshot FILE.ppm` | Save the window as a PPM image after `--delay` seconds, then quit. Settings are not saved. |
 | `--delay SECONDS` | Wait before the screenshot (default 3). |
-| `--help` | Show usage and exit 0. Unknown options exit 2. |
+| `--version`, `-V` | Print the version and exit. |
+| `--help`, `-h` | Show usage and exit 0. Unknown options exit 2. |
 
 Convert a screenshot with `magick shot.ppm shot.png`.
 </details>

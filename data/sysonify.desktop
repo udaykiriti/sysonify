@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=sysonify
+GenericName=System Sonifier
+Comment=Hear your machine: CPU, memory pressure and system events as sound
+Exec=sysonify
+Icon=sysonify
+Terminal=false
+Categories=System;Monitor;
+Keywords=monitor;sound;cpu;build;spectrogram;sonification;
+StartupWMClass=sysonify
